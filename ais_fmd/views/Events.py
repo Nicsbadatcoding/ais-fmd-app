@@ -117,7 +117,9 @@ def _sync_status() -> None:
         for source, row in sources.iterrows():
             # SQLite's CURRENT_TIMESTAMP is UTC; show local time.
             synced = pd.to_datetime(row["synced"], errors="coerce", utc=True)
-            when = f"{synced.tz_convert(datetime.now().astimezone().tzinfo):%b %d, %-I:%M %p}" if not pd.isna(synced) else ""
+            # No `%-I`: Windows' strftime rejects it, so strip the hour's zero by hand.
+            local = synced.tz_convert(datetime.now().astimezone().tzinfo) if not pd.isna(synced) else None
+            when = f"{local:%b %d}, {local:%I:%M %p}".replace(", 0", ", ") if local is not None else ""
             shell.say(f"**{escape(str(source).split(': ', 1)[-1])}**  \n{row['events']} events · {when}", caption=True)
         if can_edit:
             with st.popover("Sync from a file", icon=":material/sync:"):

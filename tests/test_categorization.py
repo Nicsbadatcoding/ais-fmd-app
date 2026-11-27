@@ -408,3 +408,16 @@ def test_pipeline_on_empty_input():
     run = categorize_records([])
     assert run.total == 0
     assert run.coverage == 0.0
+
+
+# --- Merch and event prices (config/event_prices.json) -------------------------
+
+def _zelle(amount: float, when: str, memo: str = "") -> dict:
+    return {"details": f"ZELLE FROM PAT DOE ON 10/21 REF # WFCT22ABCDEF {memo}".strip(),
+            "amount": amount, "account": "Wells Fargo", "transaction_date": when}
+
+
+def test_merch_and_semi_memos_book_to_their_committee():
+    assert classify_exact(_zelle(40, "2026-10-21", "AIS MERCH BUNDLE")).committee_id == 13
+    assert classify_exact(_zelle(25, "2026-10-21", "SEMI")).committee_id == 18
+    assert classify_exact(_zelle(30, "2026-10-19", "AIS XL CREW NECK")).committee_id == 13

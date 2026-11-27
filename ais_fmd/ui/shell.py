@@ -82,13 +82,15 @@ def page_header(title: str, subtitle: str = "") -> None:
     here, beside the title, so every merged page gets it without changes.
     """
     pending = st.session_state.pop(_HUB_PENDING_KEY, None)
-    # Two views fit beside the title. Three or more get their own row under it:
-    # beside the title, the pills scrolled the first view's label out of sight
-    # at laptop widths.
-    if pending and len(pending[1]) > 2:
-        title_column, switch_column = st.container(), st.container()
-    elif pending:
+    # Long view names ("Import & review · All transactions · Needs attention")
+    # don't fit beside the title; they go on their own line under it instead.
+    # Three or more views stack too: beside the title, the pills scrolled the
+    # first view's label out of sight at laptop widths (2026-11-09).
+    stacked = bool(pending) and (len(pending[1]) > 2 or sum(len(label) for label in pending[1]) > 32)
+    if pending and not stacked:
         title_column, switch_column = st.columns([3, 2], vertical_alignment="bottom")
+    elif pending:
+        title_column, switch_column = st.container(), st.container()
     else:
         title_column, switch_column = st.container(), None
     with title_column:
@@ -100,6 +102,7 @@ def page_header(title: str, subtitle: str = "") -> None:
             st.segmented_control(
                 "View", labels, key=key, selection_mode="single", label_visibility="collapsed"
             )
+    show_flash()
     st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
 
 
@@ -249,6 +252,25 @@ def pace_rows(table: pd.DataFrame, fraction: float, *, rows: int = 3) -> str:
             f'<small>{detail}</small></div>'
         )
     return '<div class="ais-pace-rows">' + "".join(out) + "</div>"
+
+
+_FLASH_KEY = "_shell_flash"
+
+
+def flash(kind: str, text: str) -> None:
+    """
+    A `notify` that survives the `st.rerun()` after a save.
+
+    A message drawn just before `st.rerun()` is wiped by the rerun, so the user
+    clicked Save and saw nothing. This holds it for `page_header` to draw on
+    the next run instead.
+    """
+    st.session_state.setdefault(_FLASH_KEY, []).append((kind, text))
+
+
+def show_flash() -> None:
+    for kind, text in st.session_state.pop(_FLASH_KEY, []):
+        notify(kind, text)
 
 
 def pill(label: str, kind: str = "muted") -> str:
