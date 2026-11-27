@@ -13,6 +13,7 @@ Properties that make this safe to hand to someone for testing:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -363,13 +364,22 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_events_term ON events (term_id, event_date);
 
--- Which event a transaction paid for. One event per transaction; confirmed by
--- a person (a suggestion from domain/events.suggest_links is not stored).
+-- Which event a transaction paid for. One event per transaction.
+-- status 'confirmed': a person said so (treasurer, or a VP on the Charges view).
+-- status 'inferred' (2026-11-27): matched by the rules when history was seeded,
+-- with the rule's confidence and reason. Inferred links feed the planner's cost
+-- averages at lower weight and are drawn dashed until a VP confirms them; an
+-- inferred write never overwrites a confirmed link.
 CREATE TABLE IF NOT EXISTS event_links (
     transaction_id INTEGER PRIMARY KEY,
     event_id       INTEGER NOT NULL,
     linked_by      TEXT,
-    linked_at      TEXT DEFAULT CURRENT_TIMESTAMP
+    linked_at      TEXT DEFAULT CURRENT_TIMESTAMP,
+    status         TEXT NOT NULL DEFAULT 'confirmed',
+    confidence     REAL,
+    reason         TEXT,
+    confirmed_by   TEXT,
+    confirmed_at   TEXT
 );
 
 -- Module M22: VP/officer -> committee assignment, for the committee-scoped
@@ -431,7 +441,33 @@ CREATE TABLE IF NOT EXISTS planned_events (
     expected_attendance INTEGER,
     note                TEXT,
     updated_by          TEXT,
-    updated_at          TEXT DEFAULT CURRENT_TIMESTAMP
+    updated_at          TEXT DEFAULT CURRENT_TIMESTAMP,
+    -- Planner fields (2026-11-27, Events -> Plan). Cost is fixed_cost +
+    -- per_head_cost * expected_attendance when both are set; estimated_cost
+    -- stays the stored total so My Plan and older readers keep working.
+    start_time          TEXT,
+    end_time            TEXT,
+    location            TEXT,
+    fixed_cost          REAL,
+    per_head_cost       REAL,
+    -- 'suggested' (picked from the recommendations) or 'manual'.
+    source              TEXT NOT NULL DEFAULT 'manual',
+    -- The recommendation it was picked from (domain/event_recommender.py), so
+    -- a picked suggestion is not offered again.
+    suggestion_key      TEXT
+);
+
+-- A VP's planner settings per semester (2026-11-27): what share of the
+-- committee's budget planned events should fill (the rest is wiggle room for
+-- extra charges), and recommendations they dismissed.
+CREATE TABLE IF NOT EXISTS event_plan_settings (
+    committee_id   INTEGER NOT NULL,
+    semester       TEXT NOT NULL,
+    budget_share   REAL NOT NULL DEFAULT 0.8,
+    dismissed_keys TEXT,
+    updated_by     TEXT,
+    updated_at     TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (committee_id, semester)
 );
 """
 
@@ -514,6 +550,22 @@ class SqliteBackend(Backend):
                 # CORPORATE SPONSORSHIP REF12345"), so this has to be typed in
                 # by whoever reconciles the deposit, not parsed from anything.
                 ("sponsor_name", "TEXT"),
+            ],
+            "event_links": [
+                ("status", "TEXT NOT NULL DEFAULT 'confirmed'"),
+                ("confidence", "REAL"),
+                ("reason", "TEXT"),
+                ("confirmed_by", "TEXT"),
+                ("confirmed_at", "TEXT"),
+            ],
+            "planned_events": [
+                ("start_time", "TEXT"),
+                ("end_time", "TEXT"),
+                ("location", "TEXT"),
+                ("fixed_cost", "REAL"),
+                ("per_head_cost", "REAL"),
+                ("source", "TEXT NOT NULL DEFAULT 'manual'"),
+                ("suggestion_key", "TEXT"),
             ],
         }
         for table, columns in additions.items():
@@ -1144,16 +1196,7 @@ class SqliteBackend(Backend):
                     (int(committee_id), semester),
                 )
                 for event in events:
-                    connection.execute(
-                        "INSERT INTO planned_events (committee_id, semester, event_date, title, kind, "
-                        "estimated_cost, expected_attendance, note, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            int(committee_id), semester, event.get("event_date"), event["title"],
-                            event.get("kind"), float(event.get("estimated_cost") or 0),
-                            None if event.get("expected_attendance") is None else int(event["expected_attendance"]),
-                            event.get("note"), actor,
-                        ),
-                    )
+                    self._insert_planned_event(connection, int(committee_id), semester, event, actor)
                 self._audit(
                     connection,
                     transaction_id=None,
@@ -1165,6 +1208,174 @@ class SqliteBackend(Backend):
                 )
                 connection.commit()
                 result.updated = len(events) or 1
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    @staticmethod
+    def _planned_values(event: dict) -> dict:
+        """One planned event's columns, typed. Unknown keys are ignored."""
+        def number(key: str) -> float | None:
+            value = event.get(key)
+            return None if value is None or value == "" else float(value)
+
+        attendance = event.get("expected_attendance")
+        return {
+            "event_date": event.get("event_date"),
+            "title": str(event["title"]).strip()[:120],
+            "kind": event.get("kind"),
+            "estimated_cost": float(event.get("estimated_cost") or 0),
+            "expected_attendance": None if attendance in (None, "") else int(attendance),
+            "note": event.get("note"),
+            "start_time": event.get("start_time"),
+            "end_time": event.get("end_time"),
+            "location": event.get("location"),
+            "fixed_cost": number("fixed_cost"),
+            "per_head_cost": number("per_head_cost"),
+            "source": event.get("source") or "manual",
+            "suggestion_key": event.get("suggestion_key"),
+        }
+
+    def _insert_planned_event(
+        self, connection: sqlite3.Connection, committee_id: int, semester: str, event: dict, actor: str
+    ) -> int:
+        values = self._planned_values(event)
+        columns = ", ".join(values)
+        cursor = connection.execute(
+            f"INSERT INTO planned_events (committee_id, semester, {columns}, updated_by) "
+            f"VALUES (?, ?, {', '.join('?' * len(values))}, ?)",
+            (committee_id, semester, *values.values(), actor),
+        )
+        return int(cursor.lastrowid)
+
+    def save_planned_event(
+        self,
+        committee_id: int,
+        semester: str,
+        event: dict,
+        allowed_committee_ids: tuple[int, ...],
+        actor: str,
+    ) -> tuple[UpdateResult, int | None]:
+        """
+        Add one planned event, or update it when `event["planned_event_id"]` is
+        set (a drag on the calendar, an edit in the dialog). Own committee only;
+        an id belonging to another committee or semester is refused.
+        Returns the result and the row's id.
+        """
+        result = UpdateResult()
+        if int(committee_id) not in {int(i) for i in allowed_committee_ids}:
+            result.error = "You can only plan for your own committee."
+            return result, None
+        planned_id = event.get("planned_event_id")
+        try:
+            with self._connect() as connection:
+                if planned_id is None:
+                    new_id = self._insert_planned_event(connection, int(committee_id), semester, event, actor)
+                    old_value, new_value = None, str(event.get("title"))
+                else:
+                    before = connection.execute(
+                        "SELECT * FROM planned_events "
+                        "WHERE planned_event_id = ? AND committee_id = ? AND semester = ?",
+                        (int(planned_id), int(committee_id), semester),
+                    ).fetchone()
+                    if before is None:
+                        result.error = "That planned event is not in your committee's plan."
+                        return result, None
+                    # A partial dict (a drag sends only the new date) changes only those fields.
+                    values = self._planned_values({**dict(before), **event})
+                    assignments = ", ".join(f"{column} = ?" for column in values)
+                    connection.execute(
+                        f"UPDATE planned_events SET {assignments}, updated_by = ?, "
+                        "updated_at = CURRENT_TIMESTAMP WHERE planned_event_id = ?",
+                        (*values.values(), actor, int(planned_id)),
+                    )
+                    new_id = int(planned_id)
+                    old_value = f"{before['title']} ({before['event_date']})"
+                    new_value = f"{values['title']} ({values['event_date']})"
+                self._audit(
+                    connection, transaction_id=None, action="event plan", actor=actor,
+                    field=f"committee {int(committee_id)} / {semester}",
+                    old_value=old_value, new_value=new_value,
+                )
+                connection.commit()
+            result.updated = 1
+            return result, new_id
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+            return result, None
+
+    def delete_planned_event(
+        self, planned_event_id: int, allowed_committee_ids: tuple[int, ...], actor: str
+    ) -> UpdateResult:
+        result = UpdateResult()
+        allowed = tuple(int(i) for i in allowed_committee_ids)
+        if not allowed:
+            result.error = "You can only plan for your own committee."
+            return result
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    "SELECT committee_id, semester, title FROM planned_events WHERE planned_event_id = ? "
+                    f"AND committee_id IN ({', '.join('?' * len(allowed))})",
+                    (int(planned_event_id), *allowed),
+                ).fetchone()
+                if row is None:
+                    result.error = "That planned event is not in your committee's plan."
+                    return result
+                connection.execute("DELETE FROM planned_events WHERE planned_event_id = ?", (int(planned_event_id),))
+                self._audit(
+                    connection, transaction_id=None, action="event plan", actor=actor,
+                    field=f"committee {row['committee_id']} / {row['semester']}",
+                    old_value=str(row["title"]), new_value=None,
+                )
+                connection.commit()
+            result.updated = 1
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    def fetch_event_plan_settings(self, committee_id: int, semester: str) -> dict:
+        """{"budget_share": 0.8, "dismissed_keys": [...]}; the defaults when none are saved."""
+        row = self._read(
+            "SELECT budget_share, dismissed_keys FROM event_plan_settings WHERE committee_id = ? AND semester = ?",
+            (int(committee_id), semester),
+        )
+        if row.empty:
+            return {"budget_share": 0.8, "dismissed_keys": []}
+        keys = row.iloc[0]["dismissed_keys"]
+        return {
+            "budget_share": float(row.iloc[0]["budget_share"]),
+            "dismissed_keys": json.loads(keys) if isinstance(keys, str) and keys else [],
+        }
+
+    def save_event_plan_settings(
+        self,
+        committee_id: int,
+        semester: str,
+        settings: dict,
+        allowed_committee_ids: tuple[int, ...],
+        actor: str,
+    ) -> UpdateResult:
+        result = UpdateResult()
+        if int(committee_id) not in {int(i) for i in allowed_committee_ids}:
+            result.error = "You can only plan for your own committee."
+            return result
+        share = float(settings.get("budget_share", 0.8))
+        if not 0.0 <= share <= 1.0:
+            result.error = "The share of budget for planned events must be between 0% and 100%."
+            return result
+        dismissed = json.dumps(sorted({str(k) for k in settings.get("dismissed_keys") or []}))
+        try:
+            with self._connect() as connection:
+                connection.execute(
+                    "INSERT INTO event_plan_settings (committee_id, semester, budget_share, dismissed_keys, updated_by) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(committee_id, semester) DO UPDATE SET "
+                    "budget_share = excluded.budget_share, dismissed_keys = excluded.dismissed_keys, "
+                    "updated_by = excluded.updated_by, updated_at = CURRENT_TIMESTAMP",
+                    (int(committee_id), semester, share, dismissed, actor),
+                )
+                connection.commit()
+            result.updated = 1
         except sqlite3.Error as exc:
             result.error = f"{type(exc).__name__}: {exc}"
         return result
@@ -1479,10 +1690,13 @@ class SqliteBackend(Backend):
                         (transaction_id,),
                     ).fetchone()
                     connection.execute(
-                        "INSERT INTO event_links (transaction_id, event_id, linked_by) VALUES (?, ?, ?) "
+                        "INSERT INTO event_links (transaction_id, event_id, linked_by, status, confirmed_by, "
+                        "confirmed_at) VALUES (?, ?, ?, 'confirmed', ?, CURRENT_TIMESTAMP) "
                         "ON CONFLICT(transaction_id) DO UPDATE SET event_id = excluded.event_id, "
-                        "linked_by = excluded.linked_by, linked_at = CURRENT_TIMESTAMP",
-                        (int(transaction_id), int(event_id), actor),
+                        "linked_by = excluded.linked_by, linked_at = CURRENT_TIMESTAMP, status = 'confirmed', "
+                        "confidence = NULL, reason = NULL, confirmed_by = excluded.confirmed_by, "
+                        "confirmed_at = CURRENT_TIMESTAMP",
+                        (int(transaction_id), int(event_id), actor, actor),
                     )
                     self._audit(
                         connection,
@@ -1520,6 +1734,140 @@ class SqliteBackend(Backend):
             result.updated = 1
         except sqlite3.Error as exc:
             result.error = str(exc)
+        return result
+
+    def record_inferred_links(self, links: list[dict], actor: str) -> UpdateResult:
+        """
+        Store rule-matched links as status 'inferred' (seeding history).
+
+        Each dict: transaction_id, event_id, confidence (0-1), reason. A
+        transaction that already has any link keeps it: an inferred write never
+        overwrites a person's confirmation or an earlier inference. One audit
+        line records the batch (there can be thousands at seed time).
+        """
+        result = UpdateResult()
+        try:
+            with self._connect() as connection:
+                for link in links:
+                    cursor = connection.execute(
+                        "INSERT INTO event_links (transaction_id, event_id, linked_by, status, confidence, reason) "
+                        "SELECT ?, ?, ?, 'inferred', ?, ? WHERE EXISTS (SELECT 1 FROM events WHERE event_id = ?) "
+                        "ON CONFLICT(transaction_id) DO NOTHING",
+                        (
+                            int(link["transaction_id"]), int(link["event_id"]), actor,
+                            None if link.get("confidence") is None else float(link["confidence"]),
+                            link.get("reason"), int(link["event_id"]),
+                        ),
+                    )
+                    if cursor.rowcount:
+                        result.updated += 1
+                    else:
+                        result.unchanged += 1
+                self._audit(
+                    connection, transaction_id=None, action="event_link", actor=actor,
+                    field="inferred links", old_value=None, new_value=f"{result.updated} added",
+                )
+                connection.commit()
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    @staticmethod
+    def _scoped_link(
+        connection: sqlite3.Connection, transaction_id: int, allowed: set[int] | None
+    ) -> sqlite3.Row | None:
+        """The link joined to its event and charge, if it exists and (for a VP) the charge is on their lines."""
+        row = connection.execute(
+            "SELECT l.transaction_id, l.status, e.title, e.event_date, t.budget_category "
+            "FROM event_links l JOIN events e USING (event_id) "
+            "JOIN transactions t ON t.transactionid = l.transaction_id WHERE l.transaction_id = ?",
+            (int(transaction_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        if allowed is not None and (row["budget_category"] is None or int(row["budget_category"]) not in allowed):
+            return None
+        return row
+
+    def confirm_event_links(
+        self, transaction_ids: list[int], allowed_committee_ids: tuple[int, ...] | None, actor: str
+    ) -> UpdateResult:
+        """
+        Mark links confirmed. `allowed_committee_ids` None = treasurer (any
+        charge); a VP passes their lines, and a charge booked elsewhere fails.
+        """
+        result = UpdateResult()
+        allowed = None if allowed_committee_ids is None else {int(i) for i in allowed_committee_ids}
+        try:
+            with self._connect() as connection:
+                for transaction_id in transaction_ids:
+                    row = self._scoped_link(connection, transaction_id, allowed)
+                    if row is None:
+                        result.failed.append(int(transaction_id))
+                        continue
+                    if row["status"] == "confirmed":
+                        result.unchanged += 1
+                        continue
+                    connection.execute(
+                        "UPDATE event_links SET status = 'confirmed', confirmed_by = ?, "
+                        "confirmed_at = CURRENT_TIMESTAMP WHERE transaction_id = ?",
+                        (actor, int(transaction_id)),
+                    )
+                    self._audit(
+                        connection, transaction_id=int(transaction_id), action="event_link", actor=actor,
+                        field="event", old_value="inferred",
+                        new_value=f"confirmed: {row['title']} ({row['event_date']})",
+                    )
+                    result.updated += 1
+                connection.commit()
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    def dispute_event_link(
+        self, transaction_id: int, allowed_committee_ids: tuple[int, ...], note: str, actor: str
+    ) -> UpdateResult:
+        """
+        A VP says a charge does not belong to the event it is linked to: the
+        link is removed and the charge goes to the treasurer as an open flag
+        carrying the VP's reason. The booking itself is never changed.
+        """
+        result = UpdateResult()
+        cleaned, problem = flags_domain.clean_note(note)
+        if problem:
+            result.error = problem
+            return result
+        allowed = {int(i) for i in allowed_committee_ids}
+        try:
+            with self._connect() as connection:
+                row = self._scoped_link(connection, transaction_id, allowed)
+                if row is None:
+                    result.error = "That charge is not linked to one of your committee's events."
+                    return result
+                connection.execute("DELETE FROM event_links WHERE transaction_id = ?", (int(transaction_id),))
+                self._audit(
+                    connection, transaction_id=int(transaction_id), action="event_link", actor=actor,
+                    field="event", old_value=f"{row['title']} ({row['event_date']})", new_value="disputed",
+                )
+                flag_note = f"Disputed link to {row['title']} ({row['event_date']}): {cleaned}"[:500]
+                open_flag = connection.execute(
+                    "SELECT 1 FROM transaction_flags WHERE transaction_id = ? AND status = 'open'",
+                    (int(transaction_id),),
+                ).fetchone()
+                if not open_flag:
+                    connection.execute(
+                        "INSERT INTO transaction_flags (transaction_id, booked_to_committee_id, flagged_by, note) "
+                        "VALUES (?, ?, ?, ?)",
+                        (int(transaction_id), int(row["budget_category"]), actor, flag_note),
+                    )
+                    self._audit(
+                        connection, transaction_id=int(transaction_id), action="flag", actor=actor,
+                        field="disputed event link", new_value=flag_note[:120],
+                    )
+                connection.commit()
+            result.updated = 1
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
         return result
 
     # --- Module M22: VP portal access ----------------------------------------

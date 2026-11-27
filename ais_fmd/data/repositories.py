@@ -668,6 +668,37 @@ def unlink_transaction_from_event(transaction_id: int, actor: str) -> UpdateResu
     return result
 
 
+
+@_blocked_when_read_only(_update_refusal)
+def record_inferred_links(links: list[dict], actor: str) -> UpdateResult:
+    """Rule-matched links from seeding history; never overwrite an existing link."""
+    result = backend().record_inferred_links(links, actor)
+    if result.updated:
+        invalidate()
+    return result
+
+
+@_blocked_when_read_only(_update_refusal)
+def confirm_event_links(
+    transaction_ids: list[int], allowed_committee_ids: tuple[int, ...] | None, actor: str
+) -> UpdateResult:
+    """Mark links confirmed. None = treasurer (any charge); a VP passes their budget lines."""
+    result = backend().confirm_event_links(transaction_ids, allowed_committee_ids, actor)
+    if result.updated:
+        invalidate()
+    return result
+
+
+@_blocked_when_read_only(_update_refusal)
+def dispute_event_link(
+    transaction_id: int, allowed_committee_ids: tuple[int, ...], note: str, actor: str
+) -> UpdateResult:
+    """Remove the link and send the charge to the treasurer as an open flag with the VP's reason."""
+    result = backend().dispute_event_link(transaction_id, allowed_committee_ids, note, actor)
+    if result.updated:
+        invalidate()
+    return result
+
 # --- Committee plans and budget requests --------------------------------------
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -712,6 +743,49 @@ def replace_planned_events(
         invalidate()
     return result
 
+
+
+@_blocked_when_read_only(lambda *a, **k: (_update_refusal(), None))
+def save_planned_event(
+    committee_id: int,
+    semester: str,
+    event: dict,
+    allowed_committee_ids: tuple[int, ...],
+    actor: str,
+) -> tuple[UpdateResult, int | None]:
+    """Add one planned event, or update it when event["planned_event_id"] is set. Own committee only."""
+    result, planned_id = backend().save_planned_event(committee_id, semester, event, allowed_committee_ids, actor)
+    if result.updated:
+        invalidate()
+    return result, planned_id
+
+
+@_blocked_when_read_only(_update_refusal)
+def delete_planned_event(planned_event_id: int, allowed_committee_ids: tuple[int, ...], actor: str) -> UpdateResult:
+    result = backend().delete_planned_event(planned_event_id, allowed_committee_ids, actor)
+    if result.updated:
+        invalidate()
+    return result
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _event_plan_settings(version: int, committee_id: int, semester: str) -> dict:
+    return backend().fetch_event_plan_settings(committee_id, semester)
+
+
+def load_event_plan_settings(committee_id: int, semester: str) -> dict:
+    """{"budget_share": 0.8, "dismissed_keys": [...]} -- the defaults when nothing is saved."""
+    return dict(_event_plan_settings(data_version(), int(committee_id), semester))
+
+
+@_blocked_when_read_only(_update_refusal)
+def save_event_plan_settings(
+    committee_id: int, semester: str, settings: dict, allowed_committee_ids: tuple[int, ...], actor: str
+) -> UpdateResult:
+    result = backend().save_event_plan_settings(committee_id, semester, settings, allowed_committee_ids, actor)
+    if result.updated:
+        invalidate()
+    return result
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _budget_requests(

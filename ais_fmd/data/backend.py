@@ -242,6 +242,22 @@ class Backend(ABC):
     def unlink_transaction_from_event(self, transaction_id: int, actor: str) -> UpdateResult:
         return self._unsupported("Linking spending to events")
 
+    def record_inferred_links(self, links: list[dict], actor: str) -> UpdateResult:
+        """Store rule-matched links as 'inferred'; never overwrite an existing link."""
+        return self._unsupported("Linking spending to events")
+
+    def confirm_event_links(
+        self, transaction_ids: list[int], allowed_committee_ids: tuple[int, ...] | None, actor: str
+    ) -> UpdateResult:
+        """Mark links confirmed; None = treasurer, else only charges on these budget lines."""
+        return self._unsupported("Confirming event links")
+
+    def dispute_event_link(
+        self, transaction_id: int, allowed_committee_ids: tuple[int, ...], note: str, actor: str
+    ) -> UpdateResult:
+        """Remove the link and open a flag for the treasurer with the VP's reason."""
+        return self._unsupported("Disputing event links")
+
     def fetch_profiles(self) -> pd.DataFrame:
         return pd.DataFrame()
 
@@ -518,6 +534,35 @@ class Backend(ABC):
     ) -> UpdateResult:
         """Make `events` the committee's whole event plan for `semester`; own committee only."""
         return self._unsupported("Saving an event plan")
+
+    def save_planned_event(
+        self,
+        committee_id: int,
+        semester: str,
+        event: dict,
+        allowed_committee_ids: tuple[int, ...],
+        actor: str,
+    ) -> tuple[UpdateResult, int | None]:
+        """Add one planned event, or update it when event["planned_event_id"] is set."""
+        return self._unsupported("Saving an event plan"), None
+
+    def delete_planned_event(
+        self, planned_event_id: int, allowed_committee_ids: tuple[int, ...], actor: str
+    ) -> UpdateResult:
+        return self._unsupported("Saving an event plan")
+
+    def fetch_event_plan_settings(self, committee_id: int, semester: str) -> dict:
+        return {"budget_share": 0.8, "dismissed_keys": []}
+
+    def save_event_plan_settings(
+        self,
+        committee_id: int,
+        semester: str,
+        settings: dict,
+        allowed_committee_ids: tuple[int, ...],
+        actor: str,
+    ) -> UpdateResult:
+        return self._unsupported("Saving planner settings")
 
     def fetch_budget_requests(
         self, committee_ids: tuple[int, ...] | None = None, semester: str | None = None
