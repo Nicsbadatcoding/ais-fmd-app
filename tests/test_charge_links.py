@@ -274,4 +274,4 @@ def test_a_linked_calendar_note_stays_and_likely_links_are_tagged():
     model = cl.build(tx, events, links, date(2026, 9, 1), date(2026, 9, 30))
     assert 1 in model.events and model.charges[41].likely and model.charges[41].reason == "same week."
     html = charge_map.markup(model)
-    assert "Likely 40%" in html and 'data-weak="1"' in html and 'data-conf="0.40"' in html and "Wed Sep 10" in html
+    assert "Likely 40%" in html and 'data-weak="1"' in html and 'data-conf="0.40"' in html and "Thu Sep 10" in html

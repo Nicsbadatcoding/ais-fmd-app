@@ -48,6 +48,7 @@ TODAY = date.today()
 PICK_KEY = "charges_pick"          # a trigger to act on this run (tests set it; the map sets it for real clicks)
 SELECTED_KEY = "charges_selected"  # the charge whose panel is open
 DISPUTE_KEY = "charges_dispute"    # the charge whose dispute dialog is open
+CLOSED_KEY = "charges_panel_closed"
 BULK_KEY = "charges_bulk"          # waiting for "yes, confirm all"
 
 shell.environment_banner()
@@ -188,6 +189,8 @@ def _link_choices(charge: cl.ChargeItem) -> list[int]:
 
 def _changed(message: str) -> None:
     st.toast(message)
+    st.session_state[CLOSED_KEY] = st.session_state.get(SELECTED_KEY)   # the dialog stays shut after an action
+    st.session_state.pop(DISPUTE_KEY, None)
     st.rerun()
 
 
@@ -222,33 +225,25 @@ def _confirm(ids: list[int]) -> None:
 
 # --- Dispute dialog -------------------------------------------------------------
 
-def _clear_dispute() -> None:
-    st.session_state.pop(DISPUTE_KEY, None)
-
-
-def _dispute_body(transaction_id: int) -> None:
-    charge = full.charges.get(transaction_id)
-    if charge is None or charge.event_id is None:
+def _dispute_step(charge: cl.ChargeItem) -> None:
+    """Step two inside the charge dialog (dialogs can't nest): the reason, then send."""
+    if charge.event_id is None:
         shell.say("This charge isn't linked to an event any more.", caption=True)
         return
-    shell.say(
-        f"**{charge.label}** · {format_currency(charge.amount)} · linked to **{_event_name(charge.event_id)}**.",
-    )
-    shell.say(
-        "Disputing removes the link and sends this charge to the treasurer's review queue with your reason. "
-        "Its category and amount aren't changed.",
-        caption=True,
-    )
-    note = st.text_area("Why isn't this charge for that event?", key=f"charges_dispute_note_{transaction_id}", max_chars=500,
+    shell.say(f"Dispute the link to **{escape(_event_name(charge.event_id))}**. It is removed and this charge goes to "
+              "the treasurer's review queue with your reason. Its category and amount aren't changed.", caption=True)
+    note = st.text_area("Why isn't this charge for that event?", key=f"charges_dispute_note_{charge.id}", max_chars=500,
                         placeholder="For example: this was the Tuesday meeting snacks, not the mixer.")
-    if st.button("Dispute and send to the treasurer", type="primary", key=f"charges_dispute_go_{transaction_id}"):
-        result = repo.dispute_event_link(transaction_id, tuple(sorted(my_ids)), note, identity.email)
+    go, back, _ = st.columns([2.2, 1, 3])
+    if go.button("Dispute and send to the treasurer", type="primary", key=f"charges_dispute_go_{charge.id}"):
+        result = repo.dispute_event_link(charge.id, tuple(sorted(my_ids)), note, identity.email)
         if result.error:
             shell.notify("warning", result.error)
             return
-        _clear_dispute()
-        st.session_state.pop(SELECTED_KEY, None)
         _changed("Disputed. The treasurer will see it with your reason.")
+    if back.button("Back", key=f"charges_dispute_back_{charge.id}"):
+        st.session_state.pop(DISPUTE_KEY, None)
+        st.rerun(scope="fragment")
 
 
 # --- The map ---------------------------------------------------------------------
@@ -267,9 +262,11 @@ def _handle(trigger: tuple[str, int, int | None], *, rerun: bool) -> None:
     if kind == "select":
         selected = first
         st.session_state[SELECTED_KEY] = first
+        st.session_state.pop(CLOSED_KEY, None)
     elif kind == "event":
         if selected in full.charges and _event_money_ok(first) and can_act:
             st.session_state[f"charges_link_{selected}"] = first
+            st.session_state.pop(CLOSED_KEY, None)   # reopen the charge's dialog with that event picked
     elif kind == "drop":
         charge = full.charges.get(first)
         if charge is None or second not in full.events:
@@ -314,18 +311,22 @@ if can_act:
     elif not bulk:
         st.session_state.pop(BULK_KEY, None)
 
-# --- The selected charge ------------------------------------------------------------
+# --- The selected charge: a dialog over the map ------------------------------------
 
-st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-charge = full.charges.get(selected) if selected is not None else None
-if charge is None:
-    shell.say("Click a charge to see why it was linked and to confirm, dispute or link it."
-              + ("" if can_act else " You have read-only access, so there is nothing to change."), caption=True)
-else:
+def _panel_closed() -> None:
+    st.session_state[CLOSED_KEY] = st.session_state.get(SELECTED_KEY)
+    st.session_state.pop(DISPUTE_KEY, None)
+
+
+def _panel(charge_id: int) -> None:
+    charge = full.charges.get(charge_id)
+    if charge is None:
+        shell.say("This charge isn't in the month you're looking at.", caption=True)
+        return
     event = full.events.get(charge.event_id) if charge.event_id is not None else None
     word = {cl.CONFIRMED: "Confirmed", cl.INFERRED: "Inferred by the rules, not yet confirmed",
             cl.SUGGESTED: "Suggested only, not linked", cl.UNLINKED: "Not linked to an event"}[charge.state]
-    shell.heading(f"{escape(charge.label)} · {format_currency(charge.amount)}", shell.pill(word, "muted"))
+    shell.html(shell.pill(word, "muted"))
     facts = [f"{charge.day:%b} {charge.day.day}", charge.category]
     if event is not None:
         facts.append(f"{'on' if charge.state != cl.SUGGESTED else 'may belong to'} {event.title} ({event.day:%b} {event.day.day})")
@@ -336,6 +337,9 @@ else:
             f" ({charge.confidence_label} confidence)" if charge.confidence_label else "")
         shell.say(f"{'Likely match (weaker evidence): ' if charge.likely else 'Why: '}{escape(charge.reason)}{extra}", caption=True)
 
+    if st.session_state.get(DISPUTE_KEY) == charge.id and scoped and can_act:
+        _dispute_step(charge)
+        return
     if not can_act:
         shell.say("Read-only: the treasurer and the committee's VP confirm links.", caption=True)
     else:
@@ -346,6 +350,7 @@ else:
         if charge.state in (cl.INFERRED, cl.CONFIRMED) and scoped and buttons[1].button(
                 "Dispute…", key=f"charges_dispute_open_{charge.id}", icon=":material/flag:"):
             st.session_state[DISPUTE_KEY] = charge.id
+            st.rerun(scope="fragment")
         if charge.state in (cl.INFERRED, cl.CONFIRMED) and is_treasurer and buttons[1].button(
                 "Unlink", key=f"charges_unlink_{charge.id}", icon=":material/link_off:"):
             result = repo.unlink_transaction_from_event(charge.id, identity.email)
@@ -375,5 +380,12 @@ else:
         elif scoped:
             shell.say("Confirmed links can only be moved by the treasurer. If this one is wrong, dispute it.", caption=True)
 
-if st.session_state.get(DISPUTE_KEY) is not None and scoped and not read_only:
-    st.dialog("Dispute this link", on_dismiss=_clear_dispute)(_dispute_body)(int(st.session_state[DISPUTE_KEY]))
+
+_shown = full.charges.get(selected) if selected is not None else None
+if _shown is None:
+    shell.say("Click a charge to see why it was linked and to confirm, dispute or link it."
+              + ("" if can_act else " You have read-only access, so there is nothing to change."), caption=True)
+elif st.session_state.get(CLOSED_KEY) != selected:
+    st.dialog(f"{_shown.label} · {format_currency(_shown.amount)}", width="large", on_dismiss=_panel_closed)(_panel)(selected)
+else:
+    shell.say(f"Selected: {_shown.label} · {format_currency(_shown.amount)}. Click it again to reopen.", caption=True)
