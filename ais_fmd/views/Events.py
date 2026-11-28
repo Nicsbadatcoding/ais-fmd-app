@@ -196,9 +196,13 @@ spending = events_domain.event_spending(money, links)
 term_events = term_events.merge(spending, on="event_id", how="left")
 term_events["Spent"] = term_events["Spent"].fillna(0.0)
 term_events["Purchases"] = term_events["Purchases"].fillna(0).astype(int)
+# `Spent` is confirmed links only; links the rules inferred are reported apart
+# (`Inferred`) so a guess never reads as what the event cost.
+term_events["Inferred"] = term_events["Inferred"].fillna(0.0)
+term_events["InferredPurchases"] = term_events["InferredPurchases"].fillna(0).astype(int)
 # Another committee's event shows no money to a VP, even one of their own
 # purchases linked to it -- the event's cost belongs to its committee.
-term_events.loc[~term_events["committee_id"].map(is_mine), ["Spent", "Purchases"]] = 0
+term_events.loc[~term_events["committee_id"].map(is_mine), ["Spent", "Purchases", "Inferred", "InferredPurchases"]] = 0
 
 suggestions = events_domain.suggest_links(money, all_events, links, committees)
 term_ids = set(term_events.loc[term_events["committee_id"].map(is_mine), "event_id"])
@@ -214,7 +218,8 @@ tiles = [
     ("events-count", "Events", f"{len(term_events):,}", False,
      f"{len(held):,} held, {len(term_events) - len(held):,} to come"),
     ("events-linked", "Your spending linked" if scoped else "Spending linked", float(costed["Spent"].sum()), True,
-     f"across {len(costed):,} events"),
+     f"across {len(costed):,} events" + (f" · {format_currency(float(term_events['Inferred'].sum()))} not yet confirmed"
+                                         if term_events["Inferred"].sum() > 0 else "")),
     ("events-attendance", "Average attendance", f"{attended.mean():.0f}" if len(attended) else "—", False,
      f"{len(attended):,} events with a count"),
     ("events-review", "Purchases to match", f"{len(to_review):,}", False,
@@ -317,21 +322,48 @@ def _event_panel(event_id: int) -> None:
     links_now = repo.load_event_links()
     linked_ids = links_now.loc[links_now["event_id"] == event_id, "transaction_id"].astype(int).tolist() if not links_now.empty else []
     purchases = money[money["transactionid"].isin(linked_ids)].sort_values("transaction_date")
-    total = float(-pd.to_numeric(purchases["amount"], errors="coerce").sum()) if not purchases.empty else 0.0
+    # A link the rules inferred is a guess until someone confirms it: the total
+    # counts confirmed purchases, and the guesses are shown (and totalled) apart.
+    link_rows = {int(r.transaction_id): r for r in links_now[links_now["event_id"] == event_id].itertuples()} if not links_now.empty else {}
+    state_of = {tid: events_domain.INFERRED if str(getattr(r, "status", "confirmed")) not in ("confirmed", "nan", "None")
+                else events_domain.CONFIRMED for tid, r in link_rows.items()}
+    spent_each = -pd.to_numeric(purchases["amount"], errors="coerce")
+    is_inferred = purchases["transactionid"].map(lambda t: state_of.get(int(t)) == events_domain.INFERRED)
+    total = float(spent_each[~is_inferred].sum()) if not purchases.empty else 0.0
+    guessed = float(spent_each[is_inferred].sum()) if not purchases.empty else 0.0
     per_person = (f" · {format_currency(total / event['attendance'])} per person"
                   if total and pd.notna(event["attendance"]) and event["attendance"] else "")
-    shell.heading("Spending", shell.pill(f"{format_currency(total)}{per_person}", "muted"))
+    shell.heading("Spending", shell.pill(f"{format_currency(total)} confirmed{per_person}", "muted"))
+    if guessed:
+        shell.say(f"{format_currency(guessed)} more is linked by the rules but not confirmed yet.", caption=True)
     if purchases.empty:
         shell.say("No purchases linked yet.", caption=True)
     for row in purchases.itertuples():
         tid = int(row.transactionid)
-        widths = [1, 3, 1.2, 3, 0.7] if can_edit else [1, 3, 1.2]
+        widths = [1, 3, 1.2, 1.9, 1.1] + ([3, 0.7] if can_edit else [])
         cells = st.columns(widths, vertical_alignment="center")
         cells[0].caption(f"{pd.to_datetime(row.transaction_date):%b %d}")
         cells[1].write(events_domain.purchase_label(row.details)[:40])
         cells[2].write(format_currency(-float(row.amount)))
+        link = link_rows.get(tid)
+        if state_of.get(tid) == events_domain.INFERRED:
+            confidence = pd.to_numeric(getattr(link, "confidence", None), errors="coerce")
+            why = getattr(link, "reason", None)
+            cells[3].caption(
+                "Inferred" + (f" · {round(float(confidence) * 100)}%" if pd.notna(confidence) else ""),
+                help=str(why) if isinstance(why, str) and why else "Linked by the rules; nobody has confirmed it.",
+            )
+            if can_add and cells[4].button("Confirm", key=f"events_confirm_{event_id}_{tid}",
+                                           help="Yes, this purchase belongs to this event"):
+                confirmed = repo.confirm_event_links([tid], None if can_edit else tuple(sorted(my_ids)), identity.email)
+                if confirmed.error or confirmed.failed:
+                    shell.notify("warning", confirmed.error or "That purchase isn't yours to confirm.")
+                else:
+                    _changed("Confirmed.")
+        else:
+            cells[3].caption("Confirmed")
         if can_edit:
-            target = cells[3].selectbox(
+            target = cells[5].selectbox(
                 "Move to", _events_near(pd.to_datetime(row.transaction_date).date(), exclude=event_id),
                 index=None, placeholder="Move to another event…", format_func=_event_name,
                 key=f"events_move_{event_id}_{tid}", label_visibility="collapsed",
@@ -342,7 +374,7 @@ def _event_panel(event_id: int) -> None:
                     shell.notify("warning", result.error)
                 else:
                     _changed(f"Moved to {_event_name(int(target))}.")
-            if cells[4].button("", icon=":material/link_off:", key=f"events_unlink_{event_id}_{tid}",
+            if cells[6].button("", icon=":material/link_off:", key=f"events_unlink_{event_id}_{tid}",
                                help="Unlink this purchase from the event"):
                 repo.unlink_transaction_from_event(tid, identity.email)
                 _changed("Unlinked.")
@@ -409,6 +441,8 @@ def _month_grid(year: int, month: int, rows: pd.DataFrame) -> str:
             meta.append(f"{int(event.attendance)} came")
         if event.Spent > 0:
             meta.append(f'<span class="spent">&#36;{event.Spent:,.0f}</span>')
+        if event.Inferred > 0:
+            meta.append(f'<span title="Linked by the rules; not confirmed yet">~&#36;{event.Inferred:,.0f} unconfirmed</span>')
         owner = committee_names.get(int(event.committee_id), "") if pd.notna(event.committee_id) else ""
         chips.setdefault(event.day, []).append(calendar_grid.Chip(
             title=str(event.title), meta_html=" · ".join(meta), color=_color(event.committee_id),

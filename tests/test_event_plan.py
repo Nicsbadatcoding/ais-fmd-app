@@ -170,49 +170,24 @@ def test_my_committee_shows_spending_by_kind_for_the_vp(seeded_db, use_db):
     assert "Food & catering" in spec and "Bar tabs" in spec
 
 
-def test_adding_an_idea_saves_it_to_the_plan(seeded_db, use_db):
+def test_my_plan_lists_planned_events_read_only_and_points_to_the_planner(seeded_db, use_db):
+    # Changed 2026-11-27: editing moved to Events -> Plan. The old editor here saved with
+    # replace_planned_events, which would have dropped the times, per-head cost and
+    # suggestion link the planner stores, so My Plan now only summarises.
     use_db(seeded_db)
-    from ais_fmd.domain.events import Event
-
-    SqliteBackend().sync_events([
-        Event(event_date=date(2026, 9, 5), title="UF/Texas Watch Party", term_id="FA26", source="test",
-              committee_id=MEMBERSHIP).as_row(),
-        Event(event_date=date(2026, 10, 10), title="UF/Auburn Watch Party", term_id="FA26", source="test",
-              committee_id=MEMBERSHIP).as_row(),
-    ], "test")
+    SqliteBackend().save_planned_event(
+        MEMBERSHIP, "Fall 2026",
+        {"title": "Tailgate", "estimated_cost": 200.0, "event_date": "2099-01-01", "start_time": "18:30",
+         "per_head_cost": 4.0, "source": "suggested", "suggestion_key": "k1"},
+        (MEMBERSHIP,), "vp")
     app = run_as(VIEWS / "MyPlan.py", OFFICER, MEMBERSHIP)
     assert_clean(app, "My Plan as the Membership VP")
-    assert "Ideas from past events" in " ".join(str(m.value) for m in app.markdown)
-    # Tick the first idea (most often held) and add it.
-    key = "events_now_ideas_0"
-    app.session_state[key] = {"edited_rows": {0: {"add": True}}, "added_rows": [], "deleted_rows": []}
-    app = app.run()
-    next(b for b in app.button if b.label.startswith("Add 1")).click().run()
-    assert_clean(app, "after adding an idea")
-    assert len(_plan(app)) == 1
-
-
-def test_removing_a_planned_event_asks_first_and_keep_changes_nothing(seeded_db, use_db):
-    path = use_db(seeded_db)
-    SqliteBackend().replace_planned_events(
-        MEMBERSHIP, "Fall 2026", [{"title": "Tailgate", "estimated_cost": 200.0}], (MEMBERSHIP,), "vp")
-    app = run_as(VIEWS / "MyPlan.py", OFFICER, MEMBERSHIP)
-    app.session_state["events_now_editor_0"] = {"edited_rows": {0: {"remove": True}}, "added_rows": [], "deleted_rows": []}
-    app = app.run()
-    next(b for b in app.button if b.label == "Save events").click().run()
-    assert_clean(app, "after asking to remove")
-    assert any("Remove 1 planned event: Tailgate" in str(w.value) for w in app.warning)
-    assert len(_plan(app)) == 1, "nothing removed until confirmed"
-
-    next(b for b in app.button if b.label == "Keep them").click().run()
-    assert len(_plan(app)) == 1
-
-    app.session_state["events_now_editor_1"] = {"edited_rows": {0: {"remove": True}}, "added_rows": [], "deleted_rows": []}
-    app = app.run()
-    next(b for b in app.button if b.label == "Save events").click().run()
-    next(b for b in app.button if b.label == "Remove them").click().run()
-    assert_clean(app, "after confirming")
-    assert _plan(app).empty
+    text = " ".join(str(m.value) for m in app.markdown)
+    assert "1 event planned" in text and "Ideas from past events" not in text
+    assert not any(b.label == "Save events" for b in app.button), "no editor here any more"
+    assert any(b.label == "Open the planner" for b in app.button)
+    kept = _plan(app).iloc[0]
+    assert kept["start_time"] == "18:30" and kept["per_head_cost"] == 4.0 and kept["source"] == "suggested"
 
 
 # --- Planned vs reported: projected spending and room for extras --------------------

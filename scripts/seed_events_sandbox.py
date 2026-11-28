@@ -100,6 +100,32 @@ MIN_SCORE = 1.05
 # Ledger buckets and treasurer-run lines: money moving, not event spending.
 NOT_EVENT_SPENDING = {1, 2, 3, 11, 12, 17}
 
+# A link must rest on the charge itself, not just "same day, same committee":
+# the merchant named in the event, or a kind of merchant that fits the kind of
+# event (the reason text says so), or a retired budget line that names the
+# event (Passport -> a Passport outing, Formal -> a formal).
+# Words in nearly every social's title say nothing about which one a charge paid for.
+GENERIC_WORDS = {"social", "tab", "bar", "consulting", "committee", "watch", "happy", "hour", "midpoint", "orientation"}
+NAMED_WORD = re.compile(r"“([^”]+)” is in the event's location or name")
+KIND_SIGNAL = re.compile(r"food purchase|bar or drinks|venue or activity|printing", re.I)
+LINE_WORDS = {16: "passport", 18: "formal", 14: "trip", 8: "gbm"}
+RECURRING = re.compile(r"recurring payment|subscription|monthly fee", re.I)
+
+
+def _has_content_signal(reason: str) -> bool:
+    """The merchant is named in the event (a specific word), or its kind fits and the charge is not a late reimbursement."""
+    named = NAMED_WORD.search(reason)
+    if named and named.group(1).lower() not in GENERIC_WORDS:
+        return True
+    return bool(KIND_SIGNAL.search(reason)) and "Reimbursed" not in reason
+
+
+def _line_names_event(category: object, event_title: str) -> bool:
+    if pd.isna(category) or int(category) not in LINE_WORDS:
+        return False
+    return LINE_WORDS[int(category)] in event_title.split()
+
+
 # Headcount form specs. A form is matched to its spec by a lower-case piece of
 # its title; `include` words must all be in the event title (normalised), none
 # of `exclude`. kind "signin": a check-in list, trusted over the schedule.
@@ -209,17 +235,18 @@ def pick_event(events: pd.DataFrame, include: list[str], exclude: list[str], ref
     """
     The event a form belongs to: title has every `include` word and no `exclude`
     word, and falls near the form's own dates. A sign-in is within 3 days of
-    its busiest day; an RSVP closes at or before the event (2 days' slack) and
+    its busiest day; an RSVP closes about when the event happens (late sign-ups run up to a week past it) and
     the event is within 35 days of the last response. Nearest wins; None if none.
     """
     best, best_gap = None, None
     for row in events.itertuples():
-        words = set(_norm(row.title).split())
-        if not all(w in words for w in include) or any(w in words for w in exclude):
+        words = _norm(row.title).split()
+        has = lambda w: any(t == w or (len(w) >= 5 and t.startswith(w)) for t in words)  # noqa: E731
+        if not all(has(w) for w in include) or any(w in words for w in exclude):
             continue
         day = pd.to_datetime(row.event_date).date()
         gap = (day - ref).days
-        ok = abs(gap) <= 3 if kind == "signin" else -2 <= gap <= 35
+        ok = abs(gap) <= 3 if kind == "signin" else -7 <= gap <= 35
         if ok and (best_gap is None or abs(gap) < abs(best_gap)):
             best, best_gap = row, gap
     return best
@@ -328,11 +355,12 @@ def apply_headcounts(backend: SqliteBackend, rows: list[dict]) -> tuple[int, int
             continue
         event = hit.iloc[0]
         current = None if pd.isna(event["attendance"]) else int(event["attendance"])
-        if current is not None and row.get("kind") != "signin":
-            kept += 1
+        ours = event["attendance_source"] == "form responses"
+        if current is not None and not ours and row.get("kind") != "signin":
+            kept += 1  # the schedule's own number stands
             continue
-        if current == row["headcount"] and event["attendance_source"] == "form responses":
-            continue
+        if current == row["headcount"] and ours:
+            continue  # already applied on an earlier run
         backend.set_event_attendance(int(event["event_id"]), row["headcount"], "form responses", ACTOR_EVENTS)
         applied += 1
     return applied, kept, notes
@@ -355,11 +383,16 @@ def infer_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
     )
     dropped = Counter()
     links = []
+    stored = transactions.set_index("transactionid")
+    titles = events.set_index("event_id")["title"].map(_norm)
     for s in suggestions:
+        txn = stored.loc[s.transaction_id]
         if s.confidence not in (HIGH, MEDIUM):
             dropped["tied between two events"] += 1
-        elif ";" not in s.reason.rstrip("."):
-            dropped["date only"] += 1
+        elif RECURRING.search(str(txn["details"] or "")):
+            dropped["subscription or recurring payment"] += 1
+        elif not (_has_content_signal(s.reason) or _line_names_event(txn["budget_category"], titles[s.event_id])):
+            dropped["date and committee only"] += 1
         else:
             links.append({
                 "transaction_id": s.transaction_id,

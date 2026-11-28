@@ -41,7 +41,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ais_fmd.config.categories import COMMITTEES, normalize_account
+from ais_fmd.config.categories import BUDGET_LINES, normalize_account
 from ais_fmd.data.sqlite_backend import SqliteBackend
 from ais_fmd.domain.categorize.pipeline import categorize_frame
 from ais_fmd.domain.dedupe import split_new_and_duplicate
@@ -76,7 +76,7 @@ def main() -> int:
         connection.executemany(
             "INSERT OR REPLACE INTO committees (CommitteeID, Committee_Name, Committee_Type) "
             "VALUES (?, ?, ?)",
-            [(c.id, c.name, c.kind) for c in COMMITTEES],
+            [(c.id, c.name, c.kind) for c in BUDGET_LINES],
         )
         connection.commit()
 
