@@ -184,15 +184,15 @@ def _charts(sheet: pd.DataFrame, compare: str, label: str, key: str) -> None:
     if sheet.empty:
         return
     bars, ring = st.columns([3, 2], gap="medium")
-    with bars:
-        st.markdown(f"**Planned vs {label.lower()}**")
+    with bars, shell.card(f"{key}-bars-card", order=4):
+        shell.heading(f"Planned vs {label.lower()}")
         shell.chart(
             # Only this term's real spending can be "over plan"; last season's can't.
             plan_charts.plan_vs_actual(sheet, actual=compare, actual_label=label, flag_over=compare == "Spent"),
             key=f"{key}_bars",
         )
-    with ring:
-        st.markdown("**Where the plan goes**")
+    with ring, shell.card(f"{key}-donut-card", order=4):
+        shell.heading("Where the plan goes")
         shell.chart(plan_charts.plan_donut(plan.donut_slices(sheet)), key=f"{key}_donut")
 
 
@@ -327,7 +327,16 @@ def _open_planner() -> None:
 
 
 def _event_plan(semester: str, planned: pd.DataFrame | None, key: str, *, estimate: float | None = None) -> None:
-    st.markdown("#### Events")
+    with shell.card(f"{key}-card", order=3):
+        _event_plan_body(semester, planned, key, estimate=estimate)
+    if planned is None:
+        return
+    shell.heading("Other spending, by category")
+    st.caption("Spending that isn't tied to one event: supplies, software, merch.")
+
+
+def _event_plan_body(semester: str, planned: pd.DataFrame | None, key: str, *, estimate: float | None = None) -> None:
+    shell.heading("Events")
     if planned is None:
         st.caption("Event plans can't be saved on this site yet. The treasurer has to switch the feature on first.")
         return
@@ -361,8 +370,6 @@ def _event_plan(semester: str, planned: pd.DataFrame | None, key: str, *, estima
         )
     if st.button("Open the planner", icon=":material/event_available:", key=f"{key}_open_planner"):
         _open_planner()
-    st.markdown("#### Other spending, by category")
-    st.caption("Spending that isn't tied to one event: supplies, software, merch.")
 
 
 st.markdown(f"**Committee**  \n{title}")
@@ -438,7 +445,7 @@ else:
     guess = plan.suggestion(history)
     last_same = history["Term"].iloc[-1] if not history.empty else None
 
-    st.markdown(f"#### What past {season} terms cost")
+    shell.heading(f"What past {season} terms cost")
     estimate = 0.0
     if guess is None:
         st.caption(f"No earlier {season} term to go on, so there's no suggestion.")
@@ -464,7 +471,7 @@ else:
         st.stop()
 
     _event_plan(upcoming, _load(repo.load_planned_events, own, upcoming), "events_next", estimate=estimate or None)
-    st.markdown(f"#### Plan for {upcoming}")
+    shell.heading(f"Plan for {upcoming}")
     compare_label = f"Last {season}" if last_same else "Last time"
     reference = _spent_in(last_same) if last_same else pd.DataFrame(columns=["Purpose", "Amount"])
     sheet = plan.budget_sheet(saved, reference).rename(columns={"Spent": compare_label})
@@ -480,7 +487,7 @@ else:
         "fill_next",
     )
 
-    st.markdown("#### Budget request")
+    shell.heading("Budget request")
     requests = _load(repo.load_budget_requests, own, upcoming)
     if requests is None:
         st.caption("Budget requests can't be sent from this site yet.")

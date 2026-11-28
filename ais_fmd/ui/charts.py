@@ -453,7 +453,7 @@ def net_by_week(series: list[tuple[str, pd.DataFrame]], clock) -> go.Figure:
             ))
     # End-of-line values are dodged apart: "Fall 2026 $11.2k" and last year's
     # figure sat on top of each other when the two curves finished close. The
-    # series names are in the legend, so the labels carry the money only.
+    # callers draw the series legend (Home does, as HTML), so the labels carry the money only.
     span = max([abs(e[4]) for e in ends] + [1.0])
     ys = [e[4] for e in ends]
     spread = (max(ys + [0.0]) - min(ys + [0.0])) or span
@@ -474,7 +474,7 @@ def net_by_week(series: list[tuple[str, pd.DataFrame]], clock) -> go.Figure:
         figure.add_vline(x=clock.day, line=dict(color=t.INK, width=1, dash="dot"))
     figure.add_hline(y=0, line=dict(color=t.ON_TRACK, width=1))
     figure.update_layout(
-        height=280, margin=dict(l=8, r=64, t=28, b=8), showlegend=True, legend=dict(traceorder="reversed"),
+        height=280, margin=dict(l=8, r=64, t=28, b=8), showlegend=False,
         xaxis=_day_axis(clock.start, max(length, clock.length)), yaxis=_money_axis(),
     )
     return figure

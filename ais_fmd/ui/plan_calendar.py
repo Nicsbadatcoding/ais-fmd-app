@@ -166,12 +166,12 @@ def css() -> str:
 .pc-dow {{ font-size:.72rem; color:{t.INK_MUTE}; text-transform:uppercase; letter-spacing:.04em; padding:0 6px; }}
 .pc-day {{ background:{t.CARD}; border-radius:12px; min-height:112px; padding:6px; box-shadow:{t.SHADOW};
   display:flex; flex-direction:column; gap:4px; overflow:hidden; transition:background .12s ease; }}
-.pc-day.empty {{ background:transparent; box-shadow:none; border:1px solid {t.GRID}; min-height:72px; }}
-.pc-day.we {{ background:{t.SUBTLE}; }}
-.pc-day.we .pc-chip.is-club {{ background:{t.CARD}; }}
-.pc-day.we.empty {{ border-color:transparent; opacity:.8; }}
+.pc-day[data-empty] {{ background:transparent; box-shadow:none; border:1px solid {t.GRID}; min-height:72px; }}
+.pc-day[data-we] {{ background:{t.SUBTLE}; }}
+.pc-day[data-we] .pc-chip.is-club {{ background:{t.CARD}; }}
+.pc-day[data-we][data-empty] {{ border-color:transparent; opacity:.8; }}
 .pc-day.out {{ background:transparent; box-shadow:none; border:1px dashed {t.GRID}; min-height:72px; opacity:.45; }}
-.pc-day.empty .pc-num {{ color:{t.INK_MUTE}; font-weight:500; }}
+.pc-day[data-empty] .pc-num {{ color:{t.INK_MUTE}; font-weight:500; }}
 .pc-day.today .pc-num {{ color:{t.ACCENT_DIM}; }}
 .pc-day.today {{ outline:2px solid {t.ACCENT}; }}
 .pc-day.drop {{ outline:2px dashed {t.ACCENT}; background:{t.ACCENT_TINT}; }}
@@ -306,10 +306,10 @@ def build_markup(
         for day in week:
             inside = day.month == month.month
             chips = "".join(_chip_html(i, editable=editable) for i in by_day.get(day, [])) if inside else ""
-            classes = ("pc-day" + ("" if inside else " out") + (" today" if day == today else "")
-                       + (" we" if day.weekday() >= 5 else "") + (" empty" if inside and not chips else ""))
+            classes = "pc-day" + ("" if inside else " out") + (" today" if day == today else "")
+            flags = (" data-we" if day.weekday() >= 5 else "") + (" data-empty" if inside and not chips else "")
             number = day.day if inside else ""
-            cells.append(f'<div class="{classes}" data-date="{day.isoformat()}"><span class="pc-num">{number}</span>{chips}</div>')
+            cells.append(f'<div class="{classes}" data-date="{day.isoformat()}"{flags}><span class="pc-num">{number}</span>{chips}</div>')
 
     days = sorted(d for d in by_day if d.year == month.year and d.month == month.month)
     if days:

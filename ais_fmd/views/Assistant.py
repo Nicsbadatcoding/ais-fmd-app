@@ -122,6 +122,14 @@ else:
     ]
 
 st.markdown("**Try one of these**")
+# Long example questions wrap instead of clipping to "How much is left in my budg...".
+st.markdown(
+    """<style>
+    [class*="st-key-example_"] button { height: auto; min-height: 2.5rem; padding-block: 0.4rem; }
+    [class*="st-key-example_"] button p { white-space: normal; overflow: visible; text-overflow: clip; text-align: left; }
+    </style>""",
+    unsafe_allow_html=True,
+)
 example_columns = st.columns(3)
 clicked_example = None
 for position, example in enumerate(EXAMPLES):

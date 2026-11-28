@@ -517,6 +517,17 @@ def app_css(palette: "Tokens | Palette | None" = None) -> str:
       > [data-testid="stColumn"] {{ flex: 1 1 45%; min-width: 45%; }}
   }}
 
+  /* Paired cards stack below ~1100px: Home's budgets + flow cards, and any
+     row whose columns hold a card named `...-stack-...` (opt-in). */
+  @media (max-width: 1100px) {{
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-card-o2-budgets"]),
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="-stack-"]) {{ flex-wrap: wrap; }}
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-card-o2-budgets"]) > [data-testid="stColumn"],
+    [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="-stack-"]) > [data-testid="stColumn"] {{
+      flex: 1 1 100% !important; min-width: 100% !important; width: 100% !important;
+    }}
+  }}
+
   /* My Plan: the planned-events table is for wide screens; phones get cards. */
   .ais-plan-cards {{ display: none; }}
   .ais-plan-card {{
