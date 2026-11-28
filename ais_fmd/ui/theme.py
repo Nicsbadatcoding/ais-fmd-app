@@ -112,7 +112,7 @@ LIGHT = Tokens(
     WARNING_TINT="#FDF0D8",
     INK="#111111",
     INK_SOFT="#55565A",
-    INK_MUTE="#86878B",
+    INK_MUTE="#6B6C70",
     GRID="#ECECE9",
     LINE_EDGE="#BDBDB7",
     ON_INK="#FFFFFF",
@@ -687,6 +687,7 @@ def app_css(palette: "Tokens | Palette | None" = None) -> str:
   }}
 
   @media (prefers-reduced-motion: reduce) {{
+    *, *::before, *::after {{ transition: none !important; animation: none !important; }}
     .stApp *, .stApp *::before, .stApp *::after {{ animation: none !important; transition: none !important; }}
     .stApp[data-test-script-state="running"]::before {{ background: {t.ACCENT}; background-size: 100% 100%; opacity: .6; }}
   }}

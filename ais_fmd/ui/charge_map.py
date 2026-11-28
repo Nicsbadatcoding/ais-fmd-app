@@ -225,14 +225,14 @@ def css() -> str:
   color:var(--mute); text-transform:uppercase; letter-spacing:.05em; padding:0 4px; }}
 .cm-head span:last-child {{ grid-column:3; }}
 .cm-week {{ background:var(--subtle); border-radius:14px; padding:8px 10px 10px; }}
-.cm-wk {{ font-size:.78rem; font-weight:600; color:var(--soft); margin-bottom:6px; }}
+.cm-wk {{ font-size:.8rem; font-weight:600; color:var(--soft); margin-bottom:8px; }}
 .cm-wk small {{ font-weight:400; color:var(--mute); margin-left:6px; }}
 .cm-row {{ display:grid; grid-template-columns:minmax(0,1.15fr) minmax(70px,.5fr) minmax(0,1fr); align-items:start; }}
-.cm-col {{ display:flex; flex-direction:column; gap:6px; min-width:0; }}
+.cm-col {{ display:flex; flex-direction:column; gap:8px; min-width:0; }}
 .cm-col.events {{ grid-column:3; }}
-.cm-none {{ color:var(--mute); font-size:.8rem; padding:2px 2px; }}
+.cm-none {{ color:var(--mute); font-size:.78rem; padding:8px 10px; border:1px dashed var(--grid); border-radius:10px; }}
 .cm-charge, .cm-event, .cm-li {{ background:var(--card); border-radius:10px; padding:7px 9px; box-shadow:var(--shadow);
-  border:1.5px solid var(--grid); color:var(--ink); min-width:0; position:relative; z-index:1;
+  border:1.5px solid var(--grid); color:var(--ink); min-width:0; position:relative; z-index:1; min-height:48px; box-sizing:border-box;
   transition:opacity .12s ease, outline-color .12s ease; }}
 .cm-charge, .cm-li {{ border-left:4px solid var(--c); cursor:pointer; }}
 .cm-charge[draggable="true"] {{ cursor:grab; }}

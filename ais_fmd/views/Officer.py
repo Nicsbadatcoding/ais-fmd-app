@@ -89,7 +89,9 @@ with controls[0]:
         )
     else:
         committee_id = identity.committee_id
-        st.markdown(f"**Committee**  \n{vp_committees.title_for(committee_id)}")
+        # Same label weight as the Semester select beside it; the committee
+        # itself is fixed for an officer, so it reads as a value, not a control.
+        st.markdown(f"Committee  \n**{vp_committees.title_for(committee_id)}**")
 
 # A committee can own several budget lines. Everything below is about all of them
 # together; an unmapped committee is just its own single line.

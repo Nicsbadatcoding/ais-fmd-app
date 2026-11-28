@@ -120,50 +120,52 @@ if view.empty:
     shell.empty_state("Nothing matches these filters", " Try widening the search.")
     st.stop()
 
-# Details are trimmed for reading (domain/details.py). The bank's own text is
-# one toggle away, in case the trimming ever drops something that matters.
-show_raw = st.toggle(
-    "Bank text", key="mytxn_raw_details",
-    help="Show the description exactly as the bank wrote it, if a name looks wrong.",
-)
-table = pd.DataFrame(
-    {
-        "Date": pd.to_datetime(view["transaction_date"]).dt.date,
-        "Amount": view["amount"],
-        "Purpose": view["purpose"].fillna("—"),
-        "Details": view["details"].fillna("").astype(str) if show_raw else view["details"].map(tidy),
-    }
-)
-if len(line_ids) > 1:
-    table.insert(1, "Line", view["budget_category"].map(committee_name))
+with shell.card("mytxn-table", order=2):
+    shell.heading("Charges and deposits")
+    # Details are trimmed for reading (domain/details.py). The bank's own text is
+    # one toggle away, in case the trimming ever drops something that matters.
+    show_raw = st.toggle(
+        "Bank text", key="mytxn_raw_details",
+        help="Show the description exactly as the bank wrote it, if a name looks wrong.",
+    )
+    table = pd.DataFrame(
+        {
+            "Date": pd.to_datetime(view["transaction_date"]).dt.date,
+            "Amount": view["amount"],
+            "Purpose": view["purpose"].fillna("—"),
+            "Details": view["details"].fillna("").astype(str) if show_raw else view["details"].map(tidy),
+        }
+    )
+    if len(line_ids) > 1:
+        table.insert(1, "Line", view["budget_category"].map(committee_name))
 
-# Flags on this committee's charges, or None when this deployment cannot store
-# them yet (the feature is then hidden rather than erroring).
-flags = flag_ui.load_flags_or_none(line_ids)
-if flags is not None:
-    flag_status = flags_domain.status_by_transaction(flags)
-    if flag_status:
-        table["Flag"] = view["transactionid"].map(
-            lambda tid: flags_domain.vp_status_label(flag_status[int(tid)])
-            if int(tid) in flag_status
-            else ""
-        )
+    # Flags on this committee's charges, or None when this deployment cannot store
+    # them yet (the feature is then hidden rather than erroring).
+    flags = flag_ui.load_flags_or_none(line_ids)
+    if flags is not None:
+        flag_status = flags_domain.status_by_transaction(flags)
+        if flag_status:
+            table["Flag"] = view["transactionid"].map(
+                lambda tid: flags_domain.vp_status_label(flag_status[int(tid)])
+                if int(tid) in flag_status
+                else ""
+            )
 
-shell.dataframe(
-    table,
-    column_config={"Amount": st.column_config.NumberColumn(format="dollar")},
-    height=520,
-)
+    shell.dataframe(
+        table,
+        column_config={"Amount": st.column_config.NumberColumn(format="dollar")},
+        height=520,
+    )
 
-# Exactly the table above (so it follows the filters), with text that a
-# spreadsheet could run as a formula made inert -- see domain/exports.py.
-st.download_button(
-    "Download this list (CSV)",
-    exports.transactions_csv(table),
-    file_name=f"{exports.slug(vp_committees.title_for(committee_id))}_transactions.csv",
-    mime="text/csv",
-    key="download_my_transactions",
-)
+    # Exactly the table above (so it follows the filters), with text that a
+    # spreadsheet could run as a formula made inert -- see domain/exports.py.
+    st.download_button(
+        "Download this list (CSV)",
+        exports.transactions_csv(table),
+        file_name=f"{exports.slug(vp_committees.title_for(committee_id))}_transactions.csv",
+        mime="text/csv",
+        key="download_my_transactions",
+    )
 
 if flags is None:
     st.caption(
