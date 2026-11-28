@@ -355,30 +355,54 @@ def waterfall(
     # category labels into one slot, which drew a spending step in the middle
     # of the income run.
     positions = list(range(len(labels)))
-    figure = go.Figure(go.Waterfall(
-        orientation="v", measure=measures, x=positions, y=values,
-        text=text, textposition="outside", textfont=dict(color=t.INK_SOFT, size=12),
+    # Up to six steps read fine as columns. More than that -- Home's "Where the
+    # money went" has a dozen -- and the category labels collide whatever the
+    # angle, so the steps become horizontal bars with the names down the left.
+    horizontal = len(labels) > 6
+    increasing = t.INK_SOFT if t.dark else t.INK  # pure white blocks are heavy on the dark canvas
+    common = dict(
+        measure=measures,
+        textposition="outside", textfont=dict(color=t.INK_SOFT, size=12.5),
         connector=dict(line=dict(color=t.ON_TRACK, width=1, dash="dot")),
-        increasing=dict(marker=dict(color=t.INK)),
+        increasing=dict(marker=dict(color=increasing)),
         decreasing=dict(marker=dict(color=t.ON_TRACK)),
         totals=dict(marker=dict(color=t.ACCENT)),
-        customdata=labels,
-        hovertemplate="<b>%{customdata}</b><br>$%{y:,.2f}<extra></extra>",
-        cliponaxis=False,
-    ))
-    # Horizontal, wrapped, abbreviated labels: rotated ones collided. The full
-    # name stays in the hover.
-    width = 12 if len(labels) <= 9 else 9
-    ticktext = [_tick_label(label, width) for label in labels]
-    figure.update_layout(
-        height=340 if len(labels) <= 9 else 360, showlegend=False,
-        margin=dict(l=8, r=8, t=28, b=8),
-        yaxis=_money_axis(),
-        xaxis=dict(
-            title=None, fixedrange=True, tickfont=dict(size=12 if width > 9 else 11.5),
-            tickmode="array", tickvals=positions, ticktext=ticktext, tickangle=0,
-        ),
+        customdata=labels, cliponaxis=False,
     )
+    if horizontal:
+        running, shown = 0.0, []
+        for value, measure in zip(values, measures):
+            running = running + value if measure != "total" else running
+            shown.append(_short_money(running if measure == "total" else value))
+        figure = go.Figure(go.Waterfall(
+            orientation="h", x=values, y=positions, text=shown,
+            hovertemplate="<b>%{customdata}</b><br>$%{x:,.2f}<extra></extra>", **common,
+        ))
+        figure.update_layout(
+            height=max(300, 60 + len(labels) * 30), showlegend=False,
+            margin=dict(l=8, r=40, t=8, b=8),
+            xaxis=_money_axis(ticklabelposition="outside"),
+            yaxis=dict(
+                title=None, fixedrange=True, autorange="reversed", showgrid=False,
+                tickmode="array", tickvals=positions,
+                ticktext=[_tick_label(label, 22) for label in labels],
+                tickfont=dict(size=13, color=t.INK),
+            ),
+        )
+    else:
+        figure = go.Figure(go.Waterfall(
+            orientation="v", x=positions, y=values, text=text,
+            hovertemplate="<b>%{customdata}</b><br>$%{y:,.2f}<extra></extra>", **common,
+        ))
+        figure.update_layout(
+            height=330, showlegend=False,
+            yaxis=_money_axis(),
+            xaxis=dict(
+                title=None, fixedrange=True, tickfont=dict(size=12.5),
+                tickmode="array", tickvals=positions,
+                ticktext=[_tick_label(label, 12) for label in labels], tickangle=0,
+            ),
+        )
     if title:
         figure.update_layout(title=title)
     return figure
@@ -394,6 +418,8 @@ def flow_waterfall(steps: list[tuple[str, float, str]]) -> go.Figure:
     measures = ["total" if kind == "net" else "relative" for _, _, kind in steps]
     figure = waterfall(labels, values, measures)
     net = steps[-1][1]
+    if figure.data[0].orientation == "h":
+        return figure  # the net bar carries its own label
     figure.add_annotation(
         x=len(labels) - 1, y=max(net, 0), text=_short_money(net), showarrow=False, yshift=12,
         font=dict(color=t.ACCENT_DIM, size=13),

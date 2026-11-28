@@ -89,7 +89,7 @@ with head:
 with term_progress:
     st.progress(clock.fraction, text=f"{semester} · day {clock.day} of {clock.length}")
 
-main, side = st.columns([2.6, 1], gap="medium")
+main, side = st.columns([2.2, 1], gap="medium")
 
 # --- Cash runway -------------------------------------------------------------
 
