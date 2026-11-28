@@ -48,8 +48,7 @@ else:
     metrics[3].metric("Total unexplained", format_currency(total_gap))
 
     if unbalanced:
-        st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-        st.markdown("#### Periods that do not reconcile")
+        shell.heading("Periods that do not reconcile")
         for result in unbalanced:
             with st.container(border=True):
                 st.markdown(
@@ -74,40 +73,40 @@ else:
     else:
         st.success("Every recorded statement period reconciles.")
 
-    st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-    st.markdown("#### All periods")
     frame = reconcile.to_frame(results)
-    shell.dataframe(
-        frame,
-        column_config={
-            "Opening": st.column_config.NumberColumn(format="dollar"),
-            "Expected Closing": st.column_config.NumberColumn(format="dollar"),
-            "Statement Closing": st.column_config.NumberColumn(format="dollar"),
-            "Discrepancy": st.column_config.NumberColumn(format="dollar"),
-        },
-    )
+    with shell.card("rec-periods", order=3):
+        shell.heading("All periods")
+        shell.dataframe(
+            frame,
+            column_config={
+                "Opening": st.column_config.NumberColumn(format="dollar"),
+                "Expected Closing": st.column_config.NumberColumn(format="dollar"),
+                "Statement Closing": st.column_config.NumberColumn(format="dollar"),
+                "Discrepancy": st.column_config.NumberColumn(format="dollar"),
+            },
+        )
 
 # --- Record a period ---------------------------------------------------------
 
 if can_edit:
-    st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-    st.markdown("#### Record a statement period")
-    st.caption(
-        "Take these four numbers straight off the statement header. The ledger is "
-        "then checked against them."
-    )
+    with shell.card("rec-record", order=4):
+        shell.heading("Record a statement period")
+        st.caption(
+            "Take these four numbers straight off the statement header. The ledger is "
+            "then checked against them."
+        )
 
-    with st.form("balance_form"):
-        columns = st.columns(3)
-        with columns[0]:
-            account = st.selectbox("Account", ACCOUNTS, key="rec_account")
-        with columns[1]:
-            period_start = st.date_input("Period start", key="rec_start")
-            opening = st.number_input("Opening balance", value=0.0, step=100.0, format="%.2f")
-        with columns[2]:
-            period_end = st.date_input("Period end", key="rec_end")
-            closing = st.number_input("Closing balance", value=0.0, step=100.0, format="%.2f")
-        submitted = st.form_submit_button("Record and reconcile", type="primary")
+        with st.form("balance_form", border=False):
+            columns = st.columns(3)
+            with columns[0]:
+                account = st.selectbox("Account", ACCOUNTS, key="rec_account")
+            with columns[1]:
+                period_start = st.date_input("Period start", key="rec_start")
+                opening = st.number_input("Opening balance", value=0.0, step=100.0, format="%.2f")
+            with columns[2]:
+                period_end = st.date_input("Period end", key="rec_end")
+                closing = st.number_input("Closing balance", value=0.0, step=100.0, format="%.2f")
+            submitted = st.form_submit_button("Record and reconcile", type="primary")
 
     if submitted:
         if period_end <= period_start:

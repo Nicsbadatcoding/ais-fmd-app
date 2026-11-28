@@ -46,7 +46,7 @@ metrics[1].metric("High", counts["high"])
 metrics[2].metric("Medium", counts["medium"])
 metrics[3].metric("Low", counts["low"])
 
-st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
+shell.heading("Findings, worst first")
 
 for issue in issues:
     with st.container(border=True):
@@ -63,7 +63,7 @@ for issue in issues:
 # --- F7 decision support -----------------------------------------------------
 
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-st.markdown("#### Disputed purpose mappings")
+shell.heading("Disputed purpose mappings")
 st.caption(
     "The original code mapped these purposes to committees that contradict the "
     "reference table shown to treasurers. The original behaviour was preserved so "

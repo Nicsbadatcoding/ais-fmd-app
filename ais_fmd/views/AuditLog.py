@@ -36,42 +36,42 @@ metrics[1].metric("Actors", f"{audit['actor'].nunique():,}")
 metrics[2].metric("Edits", f"{int((audit['action'] == 'update').sum()):,}")
 metrics[3].metric("Imports", f"{int((audit['action'] == 'insert').sum()):,}")
 
-st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
+with shell.card("audit-log", order=2):
+    shell.heading("Changes")
+    filters = st.columns(3)
+    with filters[0]:
+        action = st.selectbox("Action", ["All"] + sorted(audit["action"].dropna().unique().tolist()))
+    with filters[1]:
+        actor = st.selectbox("Actor", ["All"] + sorted(audit["actor"].dropna().unique().tolist()))
+    with filters[2]:
+        search = st.text_input("Search transaction ID", placeholder="e.g. 412")
 
-filters = st.columns(3)
-with filters[0]:
-    action = st.selectbox("Action", ["All"] + sorted(audit["action"].dropna().unique().tolist()))
-with filters[1]:
-    actor = st.selectbox("Actor", ["All"] + sorted(audit["actor"].dropna().unique().tolist()))
-with filters[2]:
-    search = st.text_input("Search transaction ID", placeholder="e.g. 412")
+    view = audit.copy()
+    if action != "All":
+        view = view[view["action"] == action]
+    if actor != "All":
+        view = view[view["actor"] == actor]
+    if search.strip():
+        view = view[view["transaction_id"].astype("string").str.contains(search.strip(), na=False)]
 
-view = audit.copy()
-if action != "All":
-    view = view[view["action"] == action]
-if actor != "All":
-    view = view[view["actor"] == actor]
-if search.strip():
-    view = view[view["transaction_id"].astype("string").str.contains(search.strip(), na=False)]
+    st.caption(f"{len(view):,} of {len(audit):,} entries.")
 
-st.caption(f"{len(view):,} of {len(audit):,} entries.")
-
-shell.dataframe(
-    view[["changed_at", "actor", "action", "transaction_id", "field", "old_value", "new_value"]]
-    .rename(
-        columns={
-            "changed_at": "When",
-            "actor": "Actor",
-            "action": "Action",
-            "transaction_id": "Txn",
-            "field": "Field",
-            "old_value": "From",
-            "new_value": "To",
-        }
+    shell.dataframe(
+        view[["changed_at", "actor", "action", "transaction_id", "field", "old_value", "new_value"]]
+        .rename(
+            columns={
+                "changed_at": "When",
+                "actor": "Actor",
+                "action": "Action",
+                "transaction_id": "Txn",
+                "field": "Field",
+                "old_value": "From",
+                "new_value": "To",
+            }
+        )
+        .head(500),
+        height=520,
     )
-    .head(500),
-    height=520,
-)
 
 with st.expander("Why this matters more than it looks"):
     st.markdown(

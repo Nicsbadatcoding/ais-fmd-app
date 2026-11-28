@@ -69,7 +69,7 @@ with tab_alerts:
         metrics[1].metric("Warnings", counts["warning"])
         metrics[2].metric("For information", counts["info"])
 
-        st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
+        shell.heading("What needs attention")
 
         style = {"critical": "over", "warning": "approaching", "info": "muted"}
         for index, alert in enumerate(alerts):
@@ -108,7 +108,7 @@ uploaded. Perfectly clean data can still raise every alert on this page.
 # ============================================================================
 
 with tab_report:
-    st.markdown("#### Semester report")
+    shell.heading("Semester report")
     st.caption(
         "A self-contained HTML file: headline figures, budget against actual, "
         "largest expenses, dues, and anything outstanding. Opens in any browser "
@@ -119,7 +119,7 @@ with tab_report:
         bundle.transactions, bundle.budgets, bundle.terms, selected, balances
     )
 
-    st.markdown("**Summary as it will appear**")
+    shell.heading("Summary as it will appear")
     for line in pack.narrative:
         shell.say(f"• {line}")
 

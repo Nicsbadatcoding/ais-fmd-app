@@ -89,7 +89,7 @@ with st.expander("Add or update someone", expanded=True):
 # --- Current list ----------------------------------------------------------
 
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-st.markdown("#### Current access")
+shell.heading("Current access")
 
 profiles = repo.load_profiles()
 if profiles.empty:
@@ -115,7 +115,7 @@ shell.dataframe(
     hide_index=True,
 )
 
-st.markdown("###### Remove someone's access")
+shell.heading("Remove someone's access")
 remove_cols = st.columns([3, 1])
 target = remove_cols[0].selectbox(
     "Email to remove", [""] + list(profiles["email"]), label_visibility="collapsed"
