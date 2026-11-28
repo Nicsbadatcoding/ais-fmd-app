@@ -166,14 +166,20 @@ def css() -> str:
 .pc-dow {{ font-size:.72rem; color:{t.INK_MUTE}; text-transform:uppercase; letter-spacing:.04em; padding:0 6px; }}
 .pc-day {{ background:{t.CARD}; border-radius:12px; min-height:112px; padding:6px; box-shadow:{t.SHADOW};
   display:flex; flex-direction:column; gap:4px; overflow:hidden; transition:background .12s ease; }}
-.pc-day.out {{ background:transparent; box-shadow:none; }}
+.pc-day.empty {{ background:transparent; box-shadow:none; border:1px solid {t.GRID}; min-height:72px; }}
+.pc-day.we {{ background:{t.SUBTLE}; }}
+.pc-day.we.empty {{ border-color:transparent; opacity:.8; }}
+.pc-day.out {{ background:transparent; box-shadow:none; border:1px dashed {t.GRID}; min-height:72px; opacity:.45; }}
+.pc-day.empty .pc-num {{ color:{t.INK_MUTE}; font-weight:500; }}
+.pc-day.today .pc-num {{ color:{t.ACCENT_DIM}; }}
 .pc-day.today {{ outline:2px solid {t.ACCENT}; }}
 .pc-day.drop {{ outline:2px dashed {t.ACCENT}; background:{t.ACCENT_TINT}; }}
 .pc-editable .pc-day:not(.out) {{ cursor:copy; }}
 .pc-num {{ font-size:.75rem; color:{t.INK_SOFT}; font-weight:600; }}
 .pc-chip {{ position:relative; font-size:.74rem; line-height:1.2; padding:3px 6px; border-radius:6px;
   background:{t.SUBTLE}; border-left:3px solid var(--c); color:{t.INK}; overflow:hidden; }}
-.pc-chip b {{ display:block; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+.pc-chip b {{ display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; font-weight:600; overflow:hidden;
+  overflow-wrap:anywhere; }}
 .pc-meta {{ display:block; color:{t.INK_MUTE}; font-size:.68rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 .pc-chip.is-planned {{ background:{t.SUBTLE}; background:color-mix(in srgb, var(--c) 16%, {t.CARD}); cursor:grab; }}
 .pc-chip.is-suggested, .pc-chip.is-suggested_over_budget {{ background:{t.SUBTLE}; border:1.5px dashed {t.INK_MUTE};
@@ -195,9 +201,16 @@ def css() -> str:
 .pc-agenda-date span {{ font-size:.7rem; text-transform:uppercase; letter-spacing:.04em; }}
 .pc-agenda-items {{ flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }}
 .pc-agenda .pc-chip {{ font-size:.85rem; padding:6px 8px; cursor:pointer; }}
+.pc-agenda .pc-chip b {{ display:block; }}
 .pc-agenda .pc-chip.is-suggested, .pc-agenda .pc-chip.is-suggested_over_budget {{ padding-right:28px; }}
 .pc-agenda .pc-meta {{ font-size:.75rem; }}
 .pc-agenda-empty {{ color:{t.INK_MUTE}; font-size:.85rem; padding:4px 2px; }}
+/* Narrow pane (about 1100px and below): the sidebar drops under the calendar instead of squeezing it. */
+@media (max-width: 1100px) {{
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .ais-plan-split) {{ flex-wrap:wrap; }}
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .ais-plan-split) > [data-testid="stColumn"] {{
+    flex:1 1 100% !important; width:100% !important; min-width:100% !important; }}
+}}
 @media (max-width: 640px) {{
   .ais-plan-cal .pc-grid {{ display:none; }}
   .pc-agenda {{ display:block; }}
@@ -287,8 +300,9 @@ def build_markup(
     for week in calendar.Calendar().monthdatescalendar(month.year, month.month):
         for day in week:
             inside = day.month == month.month
-            classes = "pc-day" + ("" if inside else " out") + (" today" if day == today else "")
             chips = "".join(_chip_html(i, editable=editable) for i in by_day.get(day, [])) if inside else ""
+            classes = ("pc-day" + ("" if inside else " out") + (" today" if day == today else "")
+                       + (" we" if day.weekday() >= 5 else "") + (" empty" if inside and not chips else ""))
             number = day.day if inside else ""
             cells.append(f'<div class="{classes}" data-date="{day.isoformat()}"><span class="pc-num">{number}</span>{chips}</div>')
 

@@ -69,10 +69,11 @@ shell.say(
 # --- Inputs ------------------------------------------------------------------
 
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-left, right = st.columns([1, 1])
+left, right = st.columns([1, 1], gap="medium")
 
-with left:
-    st.markdown("#### Membership and dues")
+with left, shell.card("plan-members", order=1):
+    shell.heading("Membership and dues")
+    st.caption("What you expect to charge, and how many members will pay it.")
     dues_rate = shell.linked_slider(
         "Dues rate",
         min_value=0.0,
@@ -105,8 +106,8 @@ with left:
         help="Positive raises non-dues income; negative reduces it.",
     )
 
-with right:
-    st.markdown("#### Committee spending")
+with right, shell.card("plan-spend", order=1):
+    shell.heading("Committee spending")
     st.caption("Percentage of what each committee actually spent in the baseline term.")
 
     multipliers: dict[int, float] = {}
@@ -156,7 +157,7 @@ projection = scenarios.project(baseline, scenario)
 # --- Outcome -----------------------------------------------------------------
 
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-st.markdown("#### Projected outcome")
+shell.heading("Projected outcome")
 
 metrics = st.columns(4)
 metrics[0].metric(
@@ -202,8 +203,8 @@ else:
 
 table_column, chart_column = st.columns([1, 1])
 
-with table_column:
-    st.markdown("**Line by line**")
+with table_column, shell.card("plan-lines", order=3):
+    shell.heading("Line by line")
     comparison = scenarios.comparison_frame(projection)
     shell.dataframe(
         comparison,
@@ -214,8 +215,8 @@ with table_column:
         },
     )
 
-with chart_column:
-    st.markdown("**Baseline against scenario**")
+with chart_column, shell.card("plan-compare", order=3):
+    shell.heading("Baseline against scenario")
     figure = go.Figure()
     headline = comparison[comparison["Line"].isin(["Total income", "Total expenses", "Net"])]
     figure.add_trace(
@@ -246,15 +247,16 @@ with chart_column:
 
 committees = scenarios.committee_frame(projection)
 if not committees.empty:
-    st.markdown("**By committee**")
-    shell.dataframe(
-        committees,
-        column_config={
-            "Baseline": st.column_config.NumberColumn(format="dollar"),
-            "Scenario": st.column_config.NumberColumn(format="dollar"),
-            "Change": st.column_config.NumberColumn(format="dollar"),
-        },
-    )
+    with shell.card("plan-committees", order=4):
+        shell.heading("By committee")
+        shell.dataframe(
+            committees,
+            column_config={
+                "Baseline": st.column_config.NumberColumn(format="dollar"),
+                "Scenario": st.column_config.NumberColumn(format="dollar"),
+                "Change": st.column_config.NumberColumn(format="dollar"),
+            },
+        )
 
 st.caption(
     "Projections assume next term resembles the baseline in everything not "

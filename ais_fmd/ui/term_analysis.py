@@ -35,6 +35,30 @@ from . import charts, shell, theme
 # Where Home's "All committees" link and budget alerts jump to.
 ANCHOR = "term-detail"
 
+# Committee budgets and "Where the money went" share a row; one height keeps
+# the two cards ending level. "Net by week" runs the full width beneath.
+_PAIR_HEIGHT = 340
+
+
+def _readout_column(figure, t) -> None:
+    """
+    Move each bar's "91% · $7,584 of $8,300" text out to an aligned column at the
+    right edge. Straight after the bar it ran into the dashed "Term" mark and the
+    100% line; in a column it never meets them, and it reads down like a table.
+    """
+    bars = figure.data[0]
+    if not bars.text:
+        return
+    for name, text in zip(bars.y, bars.text):
+        figure.add_annotation(
+            x=1, xref="paper", y=name, yref="y", text=text, showarrow=False,
+            xanchor="left", xshift=10, font=dict(color=t.INK_SOFT, size=13),
+        )
+    bars.update(text=None)
+    figure.update_layout(margin=dict(l=8, r=190, t=28, b=8))
+    figure.update_yaxes(tickfont=dict(color=t.INK, size=14))
+    figure.update_xaxes(tickfont=dict(color=t.INK_SOFT, size=12))
+
 
 def render(bundle, semesters: list[str], *, as_page: bool = False) -> None:
     """The analysis for `bundle`. `as_page` titles it "Dashboard"; otherwise it is a Home section."""
@@ -192,21 +216,10 @@ def render(bundle, semesters: list[str], *, as_page: bool = False) -> None:
                 "Set committee budgets for this term on the Treasury page.",
             )
         else:
-            shell.chart(charts.budget_health(committees, clock), key="dash_budgets", reveal="left")
-            with st.expander("Table"):
-                table = committees.rename(
-                    columns={"Committee_Name": "Committee", "Remaining": "Left"}
-                )[["Committee", "Used", "Budget", "Spent", "Left", "Runs out"]]
-                shell.dataframe(
-                    table,
-                    column_config={
-                        "Used": st.column_config.ProgressColumn("Used", format="%.0f%%", min_value=0, max_value=100),
-                        "Budget": st.column_config.NumberColumn(format="dollar"),
-                        "Spent": st.column_config.NumberColumn(format="dollar"),
-                        "Left": st.column_config.NumberColumn(format="dollar"),
-                        "Runs out": st.column_config.DateColumn(format="MMM D"),
-                    },
-                )
+            figure = charts.budget_health(committees, clock)
+            figure.update_layout(height=_PAIR_HEIGHT)  # level with "Where the money went"
+            _readout_column(figure, t)
+            shell.chart(figure, key="dash_budgets", reveal="left")
 
     # --- Where the money went ----------------------------------------------------
 
@@ -214,20 +227,39 @@ def render(bundle, semesters: list[str], *, as_page: bool = False) -> None:
         with shell.card("flow", order=3):
             steps = pace.flow_steps(bundle.transactions, bundle.terms, selected_semester, committee_id=committee_id)
             shell.heading("Where the money went")
-            shell.chart(charts.flow_waterfall(steps), key="dash_flow", reveal="up")
+            figure = charts.flow_waterfall(steps)
+            figure.update_layout(height=_PAIR_HEIGHT)
+            shell.chart(figure, key="dash_flow", reveal="up")
 
-        # --- Net by week ---------------------------------------------------------
+    # --- Net by week ---------------------------------------------------------
 
-        with shell.card("history", order=4):
-            lines = [(selected_semester, pace.cumulative_by_day(
-                transactions, bundle.terms, selected_semester, through_day=day
-            ))]
-            earlier = prior
-            while earlier and len(lines) < 3:
-                lines.append((earlier, pace.cumulative_by_day(transactions, bundle.terms, earlier)))
-                earlier = pace.equivalent_prior(bundle.terms, earlier)
-            shell.heading(
-                "Net by week",
-                shell.legend([(label, color) for (label, _), color in zip(lines, [t.INK, *t.HISTORY])]),
+    with shell.card("history", order=4):
+        lines = [(selected_semester, pace.cumulative_by_day(
+            transactions, bundle.terms, selected_semester, through_day=day
+        ))]
+        earlier = prior
+        while earlier and len(lines) < 3:
+            lines.append((earlier, pace.cumulative_by_day(transactions, bundle.terms, earlier)))
+            earlier = pace.equivalent_prior(bundle.terms, earlier)
+        shell.heading(
+            "Net by week",
+            shell.legend([(label, color) for (label, _), color in zip(lines, [t.INK, *t.HISTORY])]),
+        )
+        shell.chart(charts.net_by_week(lines, clock), key="dash_net", reveal="left")
+
+    # The table sits below the charts, not inside the budgets card, so the pair of cards stay the same height.
+    if not committees.empty:
+        with st.expander("Committee budgets table"):
+            table = committees.rename(
+                columns={"Committee_Name": "Committee", "Remaining": "Left"}
+            )[["Committee", "Used", "Budget", "Spent", "Left", "Runs out"]]
+            shell.dataframe(
+                table,
+                column_config={
+                    "Used": st.column_config.ProgressColumn("Used", format="%.0f%%", min_value=0, max_value=100),
+                    "Budget": st.column_config.NumberColumn(format="dollar"),
+                    "Spent": st.column_config.NumberColumn(format="dollar"),
+                    "Left": st.column_config.NumberColumn(format="dollar"),
+                    "Runs out": st.column_config.DateColumn(format="MMM D"),
+                },
             )
-            shell.chart(charts.net_by_week(lines, clock), key="dash_net", reveal="left")

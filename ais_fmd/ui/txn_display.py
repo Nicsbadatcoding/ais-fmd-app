@@ -47,6 +47,18 @@ def _title(text: str) -> str:
     return " ".join(words)
 
 
+def display_title(text: object) -> str:
+    """An event name for reading: the sheet's ALL CAPS becomes Title Case; mixed case is left alone."""
+    raw = " ".join(str(text or "").split())
+    if not raw.isupper():
+        return raw
+    # Unlike a bank line, "ON" and "UF" are words here: only vowel-less short words ("GNV") stay upper.
+    return " ".join(
+        w if (len(w) <= 3 and w.isalpha() and not _VOWEL.search(w)) or w == "UF" else w[:1] + w[1:].lower()
+        for w in raw.split()
+    )
+
+
 def merchant(details: object) -> str:
     """A short, readable name for who the money went to or came from."""
     raw = " ".join(str(details or "").split())

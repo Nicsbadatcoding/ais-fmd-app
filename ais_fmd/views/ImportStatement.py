@@ -42,7 +42,7 @@ from ais_fmd.domain.categorize.pipeline import AUTO_APPLY_THRESHOLD, categorize_
 from ais_fmd.domain.categorize.predicates import COMMITTEE_PURPOSE
 from ais_fmd.domain.dedupe import split_new_and_duplicate
 from ais_fmd.domain.parsers import wells_fargo
-from ais_fmd.ui import inbox, shell
+from ais_fmd.ui import inbox, shell, theme
 from ais_fmd.ui import spend_review as spend_review_ui
 from ais_fmd.ui import txn_display as show
 
@@ -123,21 +123,20 @@ def _statement_rows(transactions: pd.DataFrame) -> list[dict]:
 
 
 def _statements_table(rows: list[dict]) -> None:
+    t = theme.tokens()
+
     def cell(fill: float, text: str, *, done: bool, needs: bool = False) -> str:
-        bar_colour = "#111111" if done else "#D6400E"
+        bar_colour = t.INK if done else t.ACCENT
         inner = f'<i style="display:block;height:6px;width:{fill * 100:.0f}%;background:{bar_colour}"></i>'
-        style = "font-weight:700;color:#A8320B" if needs else ("" if done else "color:#55565A")
+        style = f"font-weight:700;color:{t.ACCENT_DIM}" if needs else ("" if done else f"color:{t.INK_SOFT}")
         return (
             '<span style="display:flex;flex-direction:column;gap:4px">'
-            '<span style="display:block;height:6px;border-radius:999px;background:#ECECE9;overflow:hidden">'
+            f'<span style="display:block;height:6px;border-radius:999px;background:{t.GRID};overflow:hidden">'
             f"{inner}</span><span style=\"{style}\">{text}</span></span>"
         )
 
-    head = (
-        '<span></span><span style="font-size:12px;font-weight:600;color:#55565A">Imported &amp; categorized</span>'
-        '<span style="font-size:12px;font-weight:600;color:#55565A">Review</span>'
-        '<span style="font-size:12px;font-weight:600;color:#55565A">AI check</span>'
-    )
+    th = f'<span style="font-size:12px;font-weight:600;color:{t.INK_SOFT}">'
+    head = f"<span></span>{th}Imported &amp; categorized</span>{th}Review</span>{th}AI check</span>"
     body = []
     for row in rows:
         total = max(row["total"], 1)
@@ -156,11 +155,11 @@ def _statements_table(rows: list[dict]) -> None:
             ai = cell(1, f"{row['checked']} checked · no flags open", done=True)
         body.append(
             f'<span style="display:flex;flex-direction:column"><b>{row["name"]}</b>'
-            f'<span style="font-size:13px;color:#55565A">{row["when"]} · {row["total"]} rows</span></span>'
+            f'<span style="font-size:13px;color:{t.INK_SOFT}">{row["when"]} · {row["total"]} rows</span></span>'
             f"{cell(1, 'Done', done=True)}{review}{ai}"
         )
     shell.html(
-        '<div style="overflow-x:auto"><div style="min-width:620px;display:grid;'
+        '<div style="overflow-x:auto;margin-bottom:10px"><div style="min-width:620px;display:grid;'
         "grid-template-columns:minmax(180px,1.2fr) repeat(3,minmax(0,1fr));gap:10px 16px;"
         f'align-items:center;font-size:14px">{head}{"".join(body)}</div></div>'
     )
@@ -419,7 +418,7 @@ def _glance(final: list[dict]) -> None:
     with shell.card("glance", order=3):
         shell.heading(
             "This statement at a glance",
-            '<span style="font-size:13px;color:#55565A;font-weight:400">'
+            f'<span style="font-size:13px;color:{theme.tokens().INK_SOFT};font-weight:400">'
             "A total that looks wrong usually means a row is booked to the wrong committee.</span>",
         )
         columns = st.columns(3)
@@ -534,7 +533,7 @@ if uploaded is None:
                 "and which charges the AI check has looked at."
             )
         else:
-            shell.empty_state("Nothing uploaded yet")
+            shell.empty_state("Nothing uploaded yet", "Statements you upload above appear here with their review and AI check progress.")
     st.stop()
 
 file_name = uploaded.name

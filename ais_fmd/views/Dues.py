@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 from ais_fmd import auth
@@ -12,7 +13,7 @@ from ais_fmd.domain import dues_checks
 from ais_fmd.domain import roster as roster_domain
 from ais_fmd.domain.money import format_currency
 from ais_fmd.domain.terms import default_semester_index, ordered_semesters, term_id_for_semester
-from ais_fmd.ui import charts, shell, theme
+from ais_fmd.ui import shell, theme
 
 auth.require(auth.Role.MEMBER)
 
@@ -126,7 +127,7 @@ flagged = dues_checks.check_payments(bundle.transactions, bundle.terms, selected
 prices = dues_checks.prices_for(bundle.terms, selected)
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
 if prices is None or not prices.configured:
-    st.markdown("#### Payments to check")
+    shell.heading("Payments to check")
     shell.say(
         f"No price dates set for {selected}. Set the early price, the day it ends and the "
         "late price on Treasury → Terms, and every payment is checked against the price "
@@ -159,23 +160,26 @@ else:
 # --- Rates and roster --------------------------------------------------------
 
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-rate_column, roster_col = st.columns([1, 2])
+rate_column, roster_col = st.columns([1, 2], gap="medium")
 
-with rate_column:
-    st.markdown("#### Payment amounts")
+with rate_column, shell.card("dues-rates", order=2):
+    shell.heading("Payment amounts")
     rates = pd.DataFrame(
         [{"Amount": amount, "Payments": count} for amount, count in sorted(summary.rates.items())]
     )
     shell.dataframe(
         rates,
-        column_config={"Amount": st.column_config.NumberColumn(format="dollar")},
+        column_config={
+            "Amount": st.column_config.NumberColumn(format="dollar"),
+            "Payments": st.column_config.NumberColumn(format="%d"),
+        },
     )
     st.caption(
         "Multiple amounts usually mean an instalment rate alongside the full rate."
     )
 
-with roster_col:
-    st.markdown("#### Who has paid")
+with roster_col, shell.card("dues-payers", order=2):
+    shell.heading("Who has paid")
     roster = dues_domain.payer_roster(bundle.transactions, bundle.terms, selected)
     if roster.empty:
         shell.empty_state(
@@ -190,6 +194,7 @@ with roster_col:
             roster,
             column_config={
                 "Paid": st.column_config.NumberColumn(format="dollar"),
+                "Payments": st.column_config.NumberColumn(format="%d"),
                 "First payment": st.column_config.DateColumn(format="MMM D, YYYY"),
             },
             height=340,
@@ -199,26 +204,54 @@ with roster_col:
 # --- Across semesters --------------------------------------------------------
 
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-st.markdown("#### Across semesters")
 
 comparison = dues_domain.compare_semesters(bundle.transactions, bundle.terms, semesters)
-table_col, chart_col = st.columns([2, 3])
-with table_col:
-    shell.dataframe(
-        comparison,
-        column_config={
-            "Collected": st.column_config.NumberColumn(format="dollar"),
-            "Average": st.column_config.NumberColumn(format="dollar"),
-        },
+
+
+def _semester_figure(frame: pd.DataFrame, current: str) -> go.Figure:
+    """Terms in time order, the selected term in the accent colour, the rest quiet."""
+    t = theme.tokens()
+    data = frame.iloc[::-1]  # first term at the top
+    figure = go.Figure(
+        go.Bar(
+            y=data["Semester"],
+            x=data["Collected"],
+            orientation="h",
+            marker=dict(color=[t.ACCENT if s == current else t.LINE_EDGE for s in data["Semester"]]),
+            text=[f"${value:,.0f}" for value in data["Collected"]],
+            textposition="outside",
+            cliponaxis=False,
+            textfont=dict(color=t.INK_SOFT, size=12),
+            hovertemplate="<b>%{y}</b><br>$%{x:,.2f}<extra></extra>",
+        )
     )
-with chart_col:
-    shell.chart(
-        charts.ranked_bar(
-            comparison.rename(columns={"Collected": "Amount"}),
-            label_column="Semester",
-            value_column="Amount",
-            color=theme.active().income,
-            sort=False,  # terms in time order, not by amount
-        ),
-        key="dues_by_semester",
+    top = float(data["Collected"].max() or 0)
+    figure.update_layout(
+        height=max(200, 70 + 38 * len(data)),
+        margin=dict(l=0, r=48, t=8, b=8),
+        showlegend=False,
+        bargap=0.35,
+        xaxis=dict(title=None, tickprefix="$", separatethousands=True, range=[0, top * 1.15 or 1]),
+        yaxis=dict(title=None),
     )
+    return figure
+
+
+with shell.card("dues-semesters", order=3):
+    shell.heading("Across semesters")
+    table_col, chart_col = st.columns([2, 3], gap="medium")
+    with table_col:
+        shell.dataframe(
+            comparison,
+            column_config={
+                "Collected": st.column_config.NumberColumn(format="dollar"),
+                "Average": st.column_config.NumberColumn(format="dollar"),
+                "Payments": st.column_config.NumberColumn(format="%d"),
+                "Unique payers": st.column_config.NumberColumn(format="%d"),
+            },
+        )
+    with chart_col:
+        if comparison.empty:
+            shell.empty_state("Nothing to compare yet")
+        else:
+            shell.chart(_semester_figure(comparison, selected), key="dues_by_semester")

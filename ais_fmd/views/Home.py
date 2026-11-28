@@ -189,7 +189,10 @@ with side:
         if prior_curve is not None and not prior_curve.empty:
             at_day = prior_curve[prior_curve["Day"] <= clock.day]["Cumulative"]
             prior_collected = float(at_day.iloc[-1]) if not at_day.empty else 0.0
-            delta = f"{format_currency(collected - prior_collected, signed=True)} vs {prior} at day {clock.day}"
+            # Short on purpose: the pill sits in a narrow card and used to truncate.
+            change = collected - prior_collected
+            compact = f"${abs(change) / 1000:,.1f}k" if abs(change) >= 1000 else f"${abs(change):,.0f}"
+            delta = f"{'-' if change < 0 else '+'}{compact} vs {prior}"
         shell.metric(
             st,
             "Dues",

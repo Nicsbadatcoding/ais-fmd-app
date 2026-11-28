@@ -32,6 +32,7 @@ from ais_fmd.domain import events as events_domain
 from ais_fmd.domain.details import tidy
 from ais_fmd.domain.terms import attach_semester, ordered_semesters
 from ais_fmd.ui import shell
+from ais_fmd.ui import txn_display as show
 
 BLANK = "—"  # an empty committee or purpose, as the table shows it
 
@@ -108,7 +109,8 @@ if view.empty:
 PAGE_SIZE = 200
 if len(view) > PAGE_SIZE:
     page_count = (len(view) - 1) // PAGE_SIZE + 1
-    page = st.number_input(
+    page_column, _spacer = st.columns([1, 3])
+    page = page_column.number_input(
         f"Page (showing {PAGE_SIZE} at a time)",
         min_value=1,
         max_value=page_count,
@@ -126,7 +128,7 @@ if len(view) > PAGE_SIZE:
 all_events = repo.load_events()
 event_links = repo.load_event_links()
 event_title = (
-    {int(r.event_id): f"{r.title} ({pd.to_datetime(r.event_date):%b %d})" for r in all_events.itertuples()}
+    {int(r.event_id): f"{show.display_title(r.title)} ({pd.to_datetime(r.event_date):%b %d})" for r in all_events.itertuples()}
     if not all_events.empty else {}
 )
 confirmed_event = (
@@ -220,7 +222,7 @@ edited = st.data_editor(
             "Purpose", options=[BLANK] + purpose_dropdown_options()[1:], required=False
         ),
         "Event": st.column_config.TextColumn(
-            "Event", width="medium", help="The event this purchase paid for. Unconfirmed until Match says Confirmed."
+            "Event", width="large", help="The event this purchase paid for. Unconfirmed until Match says Confirmed."
         ),
         "Match": st.column_config.TextColumn(
             "Match", width="small",

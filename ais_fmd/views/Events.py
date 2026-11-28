@@ -25,6 +25,7 @@ syncing, moving and unlinking stay with the treasurer.
 from __future__ import annotations
 
 import calendar
+import re
 from datetime import date, datetime, timedelta
 from html import escape
 
@@ -431,6 +432,10 @@ def _color(committee_id) -> str:
     return committee_charts.committee_color(int(committee_id) if pd.notna(committee_id) else None)
 
 
+# Schedule rows that are reminders, not events: "VP Apps Close", "Dues deadline".
+NOTE_WORDS = re.compile(r"\b(close|closes|due|deadline|opens?|reminder|release)\b", re.I)
+
+
 def _month_grid(year: int, month: int, rows: pd.DataFrame) -> str:
     chips: dict[date, list[calendar_grid.Chip]] = {}
     for event in rows.sort_values(["day", "start_time"], na_position="last").itertuples():
@@ -444,9 +449,11 @@ def _month_grid(year: int, month: int, rows: pd.DataFrame) -> str:
         if event.Inferred > 0:
             meta.append(f'<span title="Linked by the rules; not confirmed yet">~&#36;{event.Inferred:,.0f} unconfirmed</span>')
         owner = committee_names.get(int(event.committee_id), "") if pd.notna(event.committee_id) else ""
+        is_note = (not meta and not (isinstance(event.location, str) and event.location.strip()) and NOTE_WORDS.search(str(event.title)) is not None)
         chips.setdefault(event.day, []).append(calendar_grid.Chip(
             title=str(event.title), meta_html=" · ".join(meta), color=_color(event.committee_id),
             tip=f"{event.title} · {event.location or ''} · {owner}", pick=str(int(event.event_id)),
+            note=is_note,
         ))
     return calendar_grid.month_grid(year, month, chips, today=TODAY)
 

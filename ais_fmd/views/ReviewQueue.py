@@ -31,7 +31,7 @@ from ais_fmd.domain import dues
 from ais_fmd.domain.categorize.pipeline import categorize_records
 from ais_fmd.domain.categorize.predicates import COMMITTEE_PURPOSE
 from ais_fmd.domain.categorize.scoring import current_era
-from ais_fmd.ui import charts, inbox, shell
+from ais_fmd.ui import charts, inbox, shell, theme
 from ais_fmd.ui import flags as flag_ui
 from ais_fmd.ui import spend_review as spend_review_ui
 from ais_fmd.ui import txn_display as show
@@ -124,21 +124,29 @@ except Exception:  # noqa: BLE001 - migration 013 not run
 app_blanks = int((needs_committee & ~from_original_app).sum())
 
 
-def _counter(count: int, label: str, sub: str) -> str:
-    return (
-        '<div style="background:#fff;border-radius:20px;padding:14px 18px;box-shadow:0 1px 2px rgba(17,17,17,.04),'
-        '0 8px 24px rgba(17,17,17,.05);display:flex;flex-direction:column">'
-        f'<span style="font-size:26px;font-weight:700">{count:,}</span>'
-        f'<span style="font-weight:600">{label}</span><span style="font-size:13px;color:#55565A">{sub}</span></div>'
+def _summary_strip(items: list[tuple[int, str, str]]) -> None:
+    """One card, three counts split by hairlines: what is waiting on the treasurer."""
+    t = theme.tokens()
+    cells = "".join(
+        f'<div style="flex:1 1 200px;min-width:0;padding:4px 20px;'
+        f'{"border-left:1px solid " + t.GRID + ";" if index else ""}display:flex;flex-direction:column;gap:2px">'
+        f'<span style="font-size:26px;font-weight:700;color:{t.INK};line-height:1.2">{count:,}</span>'
+        f'<span style="font-weight:600;color:{t.INK}">{label}</span>'
+        f'<span style="font-size:13px;color:{t.INK_SOFT}">{sub}</span></div>'
+        for index, (count, label, sub) in enumerate(items)
+    )
+    shell.html(
+        f'<div style="background:{t.CARD};border-radius:24px;padding:14px 0;box-shadow:{t.SHADOW};'
+        f'display:flex;flex-wrap:wrap;gap:8px 0;margin:4px 0 12px">{cells}</div>'
     )
 
 
-shell.html(
-    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:4px 0 8px">'
-    + _counter(app_blanks, "Uncategorized", "No committee yet, every period. The list follows your filters.")
-    + _counter(open_disputes, "Disputed by VPs", "“This isn't ours” from a committee")
-    + _counter(open_ai, "AI check flags", "Unusual for the committee it's booked to")
-    + "</div>"
+_summary_strip(
+    [
+        (app_blanks, "Uncategorized", "No committee yet, every period. The list follows your filters."),
+        (open_disputes, "Disputed by VPs", "“This isn't ours” from a committee"),
+        (open_ai, "AI check flags", "Unusual for the committee it's booked to"),
+    ]
 )
 
 # Static labels: a count in a tab label would reset the open tab whenever it changed.

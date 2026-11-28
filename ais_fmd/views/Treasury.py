@@ -12,6 +12,7 @@ from ais_fmd import auth
 from ais_fmd.config.categories import BUDGETED_COMMITTEE_IDS, committee_name
 from ais_fmd.data import repositories as repo
 from ais_fmd.domain import dues
+from ais_fmd.domain.budgets import budget_vs_actual
 from ais_fmd.domain import sponsorship
 from ais_fmd.domain.terms import ordered_semesters, validate_semester_name
 from ais_fmd.ui import charts, shell
@@ -54,27 +55,59 @@ with tab_budgets:
             scoped = budgets[budgets["termid"] == selected_term]
             current = dict(zip(scoped["committeeid"], scoped["budget_amount"]))
 
-        st.caption(
-            "Allocations are upserted per committee. Unlike the original, existing "
-            "rows are not deleted first, so there is no window where the term has "
-            "no budget and no history is destroyed."
-        )
+        # Display-only context: spent so far this term and last term's budget.
+        # Widget keys and the save path below are unchanged.
+        spent_by_name: dict[str, float] = {}
+        try:
+            semester_name = semester_by_id.get(selected_term, "")
+            actuals = budget_vs_actual(
+                repo.load_transactions(), budgets, terms, semester_name
+            )
+            spent_by_name = dict(zip(actuals["Committee_Name"], actuals["Spent"]))
+        except Exception:  # noqa: BLE001 - context only; never block budgeting
+            spent_by_name = {}
+        position_in_list = term_ids.index(selected_term)
+        previous = {}
+        if not budgets.empty and position_in_list + 1 < len(term_ids):
+            previous_scoped = budgets[budgets["termid"] == term_ids[position_in_list + 1]]
+            previous = dict(zip(previous_scoped["committeeid"], previous_scoped["budget_amount"]))
+        saved_total = sum(float(v or 0.0) for k, v in current.items() if k in BUDGETED_COMMITTEE_IDS)
+        previous_total = sum(float(v or 0.0) for k, v in previous.items() if k in BUDGETED_COMMITTEE_IDS)
+        spent_total = sum(float(spent_by_name.get(committee_name(c), 0.0) or 0.0) for c in BUDGETED_COMMITTEE_IDS)
 
-        with st.form("budget_form"):
-            inputs: dict[int, float] = {}
-            columns = st.columns(3)
-            for position, committee_id in enumerate(BUDGETED_COMMITTEE_IDS):
-                with columns[position % 3]:
-                    inputs[committee_id] = st.number_input(
-                        committee_name(committee_id),
-                        min_value=0.0,
-                        value=float(current.get(committee_id, 0.0) or 0.0),
-                        step=50.0,
-                        format="%.2f",
-                        key=f"budget_{selected_term}_{committee_id}",
-                        disabled=identity.read_only,
-                    )
-            saved = st.form_submit_button("Save budgets", type="primary", disabled=identity.read_only)
+        summary = st.columns(3)
+        shell.metric(summary[0], "Total budgeted", saved_total,
+                     delta=(saved_total - previous_total) if previous else None)
+        shell.metric(summary[1], "Last term", previous_total if previous else 0.0)
+        shell.metric(summary[2], "Spent so far", spent_total)
+
+        with shell.card("budget-grid", order=2):
+            shell.heading("Allocations by committee")
+            st.caption(
+                "Saved totals above update after you save. Allocations are upserted "
+                "per committee, so no history is destroyed."
+            )
+            with st.form("budget_form", border=False):
+                inputs: dict[int, float] = {}
+                columns = st.columns(3)
+                for position, committee_id in enumerate(BUDGETED_COMMITTEE_IDS):
+                    with columns[position % 3]:
+                        inputs[committee_id] = st.number_input(
+                            committee_name(committee_id),
+                            min_value=0.0,
+                            value=float(current.get(committee_id, 0.0) or 0.0),
+                            step=50.0,
+                            format="%.2f",
+                            key=f"budget_{selected_term}_{committee_id}",
+                            disabled=identity.read_only,
+                        )
+                        spent_here = float(spent_by_name.get(committee_name(committee_id), 0.0) or 0.0)
+                        last_here = previous.get(committee_id)
+                        note = f"Spent so far ${spent_here:,.0f}"
+                        if last_here is not None:
+                            note += f" · last term ${float(last_here):,.0f}"
+                        shell.say(note, caption=True)
+                saved = st.form_submit_button("Save budgets", type="primary", disabled=identity.read_only)
 
         if saved:
             result = repo.upsert_budgets(selected_term, inputs, identity.email)

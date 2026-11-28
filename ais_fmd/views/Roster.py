@@ -18,6 +18,12 @@ from ais_fmd.ui import shell
 
 identity = auth.require(auth.Role.TREASURER)
 
+# Money right-aligned and formatted the same way on every table.
+_MATCH_CONFIG = {
+    "Date": st.column_config.DateColumn(format="MMM D, YYYY"),
+    "Amount": st.column_config.NumberColumn(format="dollar"),
+}
+
 shell.environment_banner()
 auth.read_only_notice(identity)
 shell.page_header(
@@ -291,7 +297,7 @@ with paid_tab:
     if matched.empty:
         shell.empty_state("No payments matched to a roster member yet")
     else:
-        shell.dataframe(matched, hide_index=True)
+        shell.dataframe(matched, hide_index=True, column_config=_MATCH_CONFIG)
 
 with unmatched_tab:
     unmatched = roster_domain.matched_frame(result)
@@ -303,7 +309,7 @@ with unmatched_tab:
             "These payments could not be tied to anyone on the roster. Nothing "
             "is wrong with the money — only the attribution is missing."
         )
-        shell.dataframe(unmatched, hide_index=True)
+        shell.dataframe(unmatched, hide_index=True, column_config=_MATCH_CONFIG)
 
 with flags_tab:
     repeats = result.duplicates()
@@ -326,4 +332,8 @@ with flags_tab:
                 ]
             ),
             hide_index=True,
+            column_config={
+                "Payments": st.column_config.NumberColumn(format="%d"),
+                "Total": st.column_config.NumberColumn(format="dollar"),
+            },
         )

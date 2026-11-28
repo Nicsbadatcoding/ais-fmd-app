@@ -16,6 +16,9 @@ secondaryBackgroundColor = "#F3F3F0"
 textColor = "#111111"
 linkColor = "#D6400E"
 borderColor = "#ECECE9"
+dataframeBorderColor = "#ECECE9"
+dataframeHeaderBackgroundColor = "#F3F3F0"
+dataframeHeaderTextColor = "#55565A"
 
 [theme.dark]
 primaryColor = "#F0552A"
@@ -24,6 +27,9 @@ secondaryBackgroundColor = "#2A2A28"
 textColor = "#F2F2EF"
 linkColor = "#FF9A74"
 borderColor = "#333331"
+dataframeBorderColor = "#333331"
+dataframeHeaderBackgroundColor = "#2A2A28"
+dataframeHeaderTextColor = "#B9BAB6"
 
 [server]
 headless = true

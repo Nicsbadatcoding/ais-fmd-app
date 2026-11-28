@@ -177,23 +177,6 @@ if left_at_end is not None:
         "currency": False,
         "tone": "over" if left_at_end < 0 else tone,
     })
-tiles_column, bar_column = st.columns([3, 1.35], gap="medium")
-with tiles_column:
-    shell.metric_row(tiles)
-    if left_at_end is not None:
-        st.caption("Left at term end assumes you keep spending at the pace you have so far.")
-with bar_column:
-    with shell.card("spend-bar", order=2):
-        shell.html(committee_panels.spend_bar(position, status, elapsed))
-
-if status == "over":
-    shell.notify(
-        "warning",
-        f"{chosen_name} is over its allocation by "
-        f"{format_currency(abs(position['remaining']))}. Speak to the treasurer "
-        f"before committing anything further.",
-    )
-
 # A printable one-page report for this committee and term. Built by a function
 # that does its own scoping, so what is in the file cannot depend on this page.
 report_html = committee_report.build_for_committee(
@@ -206,14 +189,30 @@ report_html = committee_report.build_for_committee(
     data_note=freshness_note,
     sandbox=settings.is_sandbox(),
 )
-st.download_button(
-    "Download committee report",
-    report_html,
-    file_name=f"{exports.slug(chosen_name)}_{exports.slug(semester)}_report.html",
-    mime="text/html",
-    key="download_committee_report",
-    help="A one-page report for this committee and term. Opens in any browser and prints to PDF.",
-)
+tiles_column, bar_column = st.columns([3, 1.35], gap="medium")
+with tiles_column:
+    shell.metric_row(tiles)
+    if left_at_end is not None:
+        st.caption("Left at term end assumes you keep spending at the pace you have so far.")
+    st.download_button(
+        "Download committee report",
+        report_html,
+        file_name=f"{exports.slug(chosen_name)}_{exports.slug(semester)}_report.html",
+        mime="text/html",
+        key="download_committee_report",
+        help="A one-page report for this committee and term. Opens in any browser and prints to PDF.",
+    )
+with bar_column:
+    with shell.card("spend-bar", order=2):
+        shell.html(committee_panels.spend_bar(position, status, elapsed))
+
+if status == "over":
+    shell.notify(
+        "warning",
+        f"{chosen_name} is over its allocation by "
+        f"{format_currency(abs(position['remaining']))}. Speak to the treasurer "
+        f"before committing anything further.",
+    )
 
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
 
@@ -239,8 +238,8 @@ flag_ui.updates_panel(
 
 flow_column, pace_column = st.columns(2, gap="large")
 
-with flow_column:
-    st.subheader("Where the money went")
+with flow_column, shell.card("committee-flow", order=3):
+    shell.heading("Where the money went")
     # By kind of spending (food, bar tabs, supplies...), not by payee: forty
     # restaurants each with 2% told a VP nothing (2026-11-09).
     spending = scoped if scoped.empty else scoped[~budget_domain.is_transfer(scoped)]
@@ -261,8 +260,8 @@ with flow_column:
             caption=True,
         )
 
-with pace_column:
-    st.subheader("Spending pace")
+with pace_column, shell.card("committee-pace", order=3):
+    shell.heading("Spending pace")
     term_window = date_range_for_semester(bundle.terms, semester)
     if term_window is None:
         shell.empty_state("No term dates on record", f"{semester} has no start and end dates set.")
@@ -304,16 +303,17 @@ if len(line_names) > 1:
     )
 
 if not income_split.empty:
-    st.markdown("#### Money received")
-    shell.chart(
-        charts.ranked_bar(
-            income_split,
-            label_column="Category",
-            value_column="Amount",
-            color=theme.active().income,
-        ),
-        key="committee_income_split",
-    )
+    with shell.card("committee-income", order=4):
+        shell.heading("Money received")
+        shell.chart(
+            charts.ranked_bar(
+                income_split,
+                label_column="Category",
+                value_column="Amount",
+                color=theme.active().income,
+            ),
+            key="committee_income_split",
+        )
 
 # Where this committee stood at the same point in earlier terms: the other half of
 # "is 95% spent unusual?". Shown only when there is something meaningful to say.
@@ -327,44 +327,44 @@ past_terms = vp_history.same_point_in_past_terms(
     today=pd.Timestamp.today().normalize(),
 )
 if past_terms is not None:
-    st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
-    usual = vp_history.compare_to_usual(past_terms)
-    tag = vp_history.VERDICT_TAGS.get(usual["verdict"]) if usual else None
-    kind = {"more": "approaching", "same": "on track", "less": "on track"}.get(usual["verdict"] if usual else "")
-    st.markdown(
-        "**This term vs. past terms**" + (f" &nbsp;{shell.pill(tag, kind)}" if tag else ""),
-        unsafe_allow_html=True,
-    )
-    sentence = vp_history.short_sentence(past_terms)
-    if sentence:
-        shell.say(sentence)
-    shell.chart(
-        committee_charts.same_point_bars(
-            vp_history.chart_frame(past_terms),
-            usual["typical"] if usual else None,
-            # The usual line is the same-season median, so say which season.
-            usual["label"].replace("past ", "usual for ").replace(" terms", "") if usual else "usual",
-        ),
-        key="committee_same_point",
-    )
-    st.caption(
-        f"Each bar is how much of that term's budget was spent by the same point: "
-        f"{past_terms.elapsed_percent:.0f}% of the way through the term."
-    )
-    with st.expander("See the numbers"):
-        with shell.card("committee-compare", order=4):
-            shell.html(committee_panels.comparison_table(past_terms, status))
-        st.caption(
-            f"Measured as of {past_terms.as_of:%b} {past_terms.as_of.day} (the earlier of today and "
-            "the latest charge on record). Each term is measured against its own budget. "
-            "The black mark on each bar is where this term is now."
+    with shell.card("committee-history", order=4):
+        usual = vp_history.compare_to_usual(past_terms)
+        tag = vp_history.VERDICT_TAGS.get(usual["verdict"]) if usual else None
+        kind = {"more": "approaching", "same": "on track", "less": "on track"}.get(usual["verdict"] if usual else "")
+        st.markdown(
+            "**This term vs. past terms**" + (f" &nbsp;{shell.pill(tag, kind)}" if tag else ""),
+            unsafe_allow_html=True,
         )
+        sentence = vp_history.short_sentence(past_terms)
+        if sentence:
+            shell.say(sentence)
+        shell.chart(
+            committee_charts.same_point_bars(
+                vp_history.chart_frame(past_terms),
+                usual["typical"] if usual else None,
+                # The usual line is the same-season median, so say which season.
+                usual["label"].replace("past ", "usual for ").replace(" terms", "") if usual else "usual",
+            ),
+            key="committee_same_point",
+        )
+        st.caption(
+            f"Each bar is how much of that term's budget was spent by the same point: "
+            f"{past_terms.elapsed_percent:.0f}% of the way through the term."
+        )
+        with st.expander("See the numbers"):
+            with shell.card("committee-compare", order=4):
+                shell.html(committee_panels.comparison_table(past_terms, status))
+            st.caption(
+                f"Measured as of {past_terms.as_of:%b} {past_terms.as_of.day} (the earlier of today and "
+                "the latest charge on record). Each term is measured against its own budget. "
+                "The black mark on each bar is where this term is now."
+            )
 
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
 
 # --- Trend and burn rate -----------------------------------------------------
 
-st.subheader("Across semesters")
+shell.heading("Across semesters")
 
 # Projected burn is shown for some committees only (see `vp_committees`). Everyone
 # else gets the semester chart at full width.
@@ -374,13 +374,13 @@ if show_burn:
 else:
     trend_column, burn_column = st.container(), None
 
-with trend_column:
+with trend_column, shell.card("committee-trend", order=5):
     history = vp_metrics.historical(mine, bundle.budgets, bundle.terms, line_names)
     shell.chart(charts.trend_bars(history), key="committee_trend")
 
 if burn_column is not None:
-    with burn_column:
-        st.markdown("**Projected burn**")
+    with burn_column, shell.card("committee-burn", order=5):
+        shell.heading("Projected burn")
         burn = budget_domain.burn_rate_projection(
             transactions, bundle.budgets, bundle.terms, semester
         )
@@ -436,7 +436,7 @@ if not reimbursements_available:
     )
     st.stop()
 
-st.markdown("#### Reimbursements for this committee")
+shell.heading("Reimbursements for this committee")
 
 if requests.empty:
     shell.empty_state(

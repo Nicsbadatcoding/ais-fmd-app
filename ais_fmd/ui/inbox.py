@@ -33,7 +33,7 @@ def _css() -> str:
 .ais-status .label {{ display:flex; align-items:flex-start; gap:10px; min-width:0; }}
 .ais-status .dot {{ flex:none; width:26px; height:26px; border-radius:50%; display:inline-flex; align-items:center;
   justify-content:center; font-size:13px; font-weight:700; background:{t.SUBTLE}; color:{t.INK_SOFT}; }}
-.ais-status .done .dot {{ background:{t.INK}; color:#fff; }}
+.ais-status .done .dot {{ background:{t.INK}; color:{t.ON_INK}; }}
 .ais-status .active .dot {{ background:{t.ACCENT}; color:#fff; }}
 .ais-status .name {{ font-weight:600; line-height:1.3; }}
 .ais-status .sub {{ font-size:13px; color:{t.INK_SOFT}; line-height:1.35; }}
@@ -42,23 +42,23 @@ def _css() -> str:
 
 .ais-row-top {{ display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }}
 .ais-row-top .amt {{ font-size:20px; font-weight:700; }}
-.ais-row-top .amt.in {{ color:#11683A; }}
+.ais-row-top .amt.in {{ color:{t.POSITIVE}; }}
 .ais-row-top .who {{ font-size:17px; font-weight:600; }}
 .ais-row-top .when {{ font-size:14px; color:{t.INK_SOFT}; }}
 .ais-row-card {{ font-size:14px; color:{t.INK_SOFT}; margin-top:2px; }}
 .ais-row-why {{ font-size:14px; margin-top:6px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }}
 .ais-tag {{ display:inline-block; border-radius:999px; padding:2px 10px; font-size:13px; font-weight:600;
-  background:{t.WARNING_TINT}; color:#7A4505; }}
-.ais-tag.ok {{ background:{t.POSITIVE_TINT}; color:#11683A; }}
+  background:{t.WARNING_TINT}; color:{t.WARNING}; }}
+.ais-tag.ok {{ background:{t.POSITIVE_TINT}; color:{t.POSITIVE}; }}
 .ais-tag.plain {{ background:{t.SUBTLE}; color:{t.INK}; }}
 .ais-row-done {{ display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; font-size:15px; }}
 .ais-meter {{ display:flex; align-items:center; gap:10px; font-size:13px; color:{t.INK_SOFT}; }}
 .ais-meter .bar {{ flex:0 0 160px; height:6px; border-radius:999px; background:{t.GRID}; overflow:hidden; display:block; }}
 .ais-meter .bar i {{ display:block; height:6px; background:{t.INK}; }}
 .ais-meter b {{ color:{t.INK}; font-weight:600; }}
-.st-key-ais-savebar {{ position:sticky; bottom:12px; z-index:20; background:{t.INK}; color:#fff;
-  border-radius:24px; padding:10px 14px 10px 22px; box-shadow:0 8px 24px rgba(17,17,17,.18); }}
-.st-key-ais-savebar p, .st-key-ais-savebar strong {{ color:#fff; margin:0; }}
+.st-key-ais-savebar {{ position:sticky; bottom:12px; z-index:20; background:{t.INK}; color:{t.ON_INK};
+  border-radius:24px; padding:10px 14px 10px 22px; box-shadow:{t.SHADOW_HOVER}; }}
+.st-key-ais-savebar p, .st-key-ais-savebar strong {{ color:{t.ON_INK}; margin:0; }}
 .ais-glance {{ display:flex; flex-wrap:wrap; gap:8px; }}
 .ais-glance span {{ background:{t.SUBTLE}; border-radius:999px; padding:5px 12px; font-size:14px; }}
 </style>
@@ -142,7 +142,7 @@ def booked_line(record: dict, committee: str) -> None:
     amount = record.get("amount")
     shell.html(
         '<div class="ais-row-done">'
-        f'<span style="color:#11683A;font-weight:700" aria-hidden="true">&#10003;</span>'
+        f'<span style="color:{theme.tokens().POSITIVE};font-weight:700" aria-hidden="true">&#10003;</span>'
         f'<b>{_html.escape(show.signed_money(amount))}</b>'
         f'<span>{_html.escape(show.merchant(record.get("details")))}</span>'
         f'<span style="color:{theme.tokens().INK_SOFT};font-size:14px">{_html.escape(show.day(record.get("transaction_date")))}</span>'

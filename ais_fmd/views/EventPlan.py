@@ -439,7 +439,7 @@ with calendar_column:
     dated = [pd.to_datetime(r.get("event_date"), errors="coerce") for r in planned_rows]
     first_days = [d.date() for d in dated if pd.notna(d)] + [r.event_date for r in recs]
     start = min(first_days) if first_days else (TODAY if window[0] <= TODAY <= window[1] else window[0])
-    shell.html(cal.legend_markup())
+    shell.html('<span class="ais-plan-split" style="display:none"></span>' + cal.legend_markup())
     event = cal.plan_calendar(
         start, _items(), key=f"event_plan_cal_{committee_id}_{semester}", editable=can_edit,
         min_month=window[0], max_month=window[1], today=TODAY,
