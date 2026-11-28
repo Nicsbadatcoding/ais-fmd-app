@@ -109,7 +109,7 @@ def cash_runway(runway, clock, *, reserve: float) -> go.Figure:
         ))
         figure.add_trace(go.Scatter(
             x=[clock.length], y=[runway.end_mid], mode="markers+text", showlegend=False,
-            marker=dict(color=t.ACCENT, size=11, line=dict(color="#fff", width=2.5)),
+            marker=dict(color=t.ACCENT, size=11, line=dict(color=t.CARD, width=2.5)),
             text=[f"${runway.end_mid:,.0f}"], textposition="middle right",
             textfont=dict(color=t.ACCENT_DIM, size=14), hoverinfo="skip", cliponaxis=False,
         ))
@@ -123,7 +123,7 @@ def cash_runway(runway, clock, *, reserve: float) -> go.Figure:
     ))
     figure.add_trace(go.Scatter(
         x=[clock.day], y=[runway.today_balance], mode="markers", showlegend=False,
-        marker=dict(color=t.INK, size=11, line=dict(color="#fff", width=2.5)), hoverinfo="skip",
+        marker=dict(color=t.INK, size=11, line=dict(color=t.CARD, width=2.5)), hoverinfo="skip",
     ))
     if not clock.finished:
         figure.add_vline(
@@ -168,7 +168,7 @@ def spend_pace(actual: pd.DataFrame, prior: pd.DataFrame | None, clock, *, budge
     last = actual.iloc[-1]
     figure.add_trace(go.Scatter(
         x=[last["Day"]], y=[last["Value"]], mode="markers+text", showlegend=False,
-        marker=dict(color=t.INK, size=9, line=dict(color="#fff", width=2)),
+        marker=dict(color=t.INK, size=9, line=dict(color=t.CARD, width=2)),
         text=[f"${last['Value']:,.0f}"], textposition="top left",
         textfont=dict(color=t.INK, size=13), hoverinfo="skip",
     ))
@@ -187,6 +187,26 @@ def _wrap_label(text: str, width: int = 14) -> str:
     cut = text.rfind(" ", 0, width + 1)
     cut = cut if cut > 0 else text.find(" ")
     return text[:cut] + "<br>" + text[cut + 1:]
+
+
+def _tick_label(text: str, width: int = 12) -> str:
+    """Wrap a category label onto at most two lines of `width` characters, ending in an ellipsis."""
+    text = str(text).strip()
+    if len(text) <= width:
+        return text
+    words, lines, current = text.split(), [], ""
+    for word in words:
+        if len(word) > width:
+            word = word[: width - 1] + "…"
+        if current and len(current) + 1 + len(word) > width:
+            lines.append(current)
+            current = word
+        else:
+            current = f"{current} {word}".strip()
+    lines.append(current)
+    if len(lines) > 2:
+        lines = [lines[0], lines[1].rstrip(".…") + "…"]
+    return "<br>".join(lines)
 
 
 def committee_pace(df: pd.DataFrame, clock, *, rows: int = 3) -> go.Figure:
@@ -229,7 +249,7 @@ def committee_pace(df: pd.DataFrame, clock, *, rows: int = 3) -> go.Figure:
     ))
     figure.add_trace(go.Scatter(
         x=data["Used"], y=names, mode="markers+text", showlegend=False,
-        marker=dict(color=colors, size=15, line=dict(color="#fff", width=3)),
+        marker=dict(color=colors, size=15, line=dict(color=t.CARD, width=3)),
         text=labels, textposition="middle right", textfont=dict(color=t.INK, size=12.5),
         hovertemplate="<b>%{y}</b><br>%{x:.0f}% of budget used<extra></extra>", cliponaxis=False,
     ))
@@ -270,7 +290,7 @@ def dues_curve(current: pd.DataFrame, prior: pd.DataFrame | None, clock, *,
             hovertemplate="Day %{x}<br>$%{y:,.0f}<extra>This term</extra>",
         ))
     figure.update_layout(
-        height=170, margin=dict(l=4, r=4, t=4, b=4), showlegend=False,
+        height=180, margin=dict(l=8, r=12, t=8, b=8), showlegend=False,
         xaxis=_day_axis(clock.start, clock.length), yaxis=_money_axis(rangemode="tozero", nticks=3),
     )
     return figure
@@ -346,12 +366,17 @@ def waterfall(
         hovertemplate="<b>%{customdata}</b><br>$%{y:,.2f}<extra></extra>",
         cliponaxis=False,
     ))
+    # Horizontal, wrapped, abbreviated labels: rotated ones collided. The full
+    # name stays in the hover.
+    width = 12 if len(labels) <= 9 else 9
+    ticktext = [_tick_label(label, width) for label in labels]
     figure.update_layout(
-        height=330, showlegend=False,
+        height=340 if len(labels) <= 9 else 360, showlegend=False,
+        margin=dict(l=8, r=8, t=28, b=8),
         yaxis=_money_axis(),
         xaxis=dict(
-            title=None, fixedrange=True, tickfont=dict(size=11.5),
-            tickmode="array", tickvals=positions, ticktext=labels,
+            title=None, fixedrange=True, tickfont=dict(size=12 if width > 9 else 11.5),
+            tickmode="array", tickvals=positions, ticktext=ticktext, tickangle=0,
         ),
     )
     if title:
@@ -382,6 +407,7 @@ def net_by_week(series: list[tuple[str, pd.DataFrame]], clock) -> go.Figure:
     if not series or series[0][1].empty:
         return empty_figure("No transactions yet.")
     figure = go.Figure()
+    ends: list[tuple[int, str, str, float, float]] = []
     for index, (label, frame) in reversed(list(enumerate(series))):
         if frame.empty:
             continue
@@ -393,19 +419,36 @@ def net_by_week(series: list[tuple[str, pd.DataFrame]], clock) -> go.Figure:
             hovertemplate="Day %{x}<br>$%{y:,.0f}<extra>" + label + "</extra>",
         ))
         end = frame.iloc[-1]
+        ends.append((index, label, color, float(end["Day"]), float(end["Value"])))
+        if current:
+            figure.add_trace(go.Scatter(
+                x=[end["Day"]], y=[end["Value"]], mode="markers", showlegend=False,
+                marker=dict(color=color, size=9, line=dict(color=t.CARD, width=2)), hoverinfo="skip",
+            ))
+    # End-of-line values are dodged apart: "Fall 2026 $11.2k" and last year's
+    # figure sat on top of each other when the two curves finished close. The
+    # series names are in the legend, so the labels carry the money only.
+    span = max([abs(e[4]) for e in ends] + [1.0])
+    ys = [e[4] for e in ends]
+    spread = (max(ys + [0.0]) - min(ys + [0.0])) or span
+    gap = spread * 0.09
+    placed: list[float] = []
+    for index, label, color, day, value in sorted(ends, key=lambda e: e[4]):
+        y = value
+        while any(abs(y - other) < gap for other in placed):
+            y += gap
+        placed.append(y)
         figure.add_trace(go.Scatter(
-            x=[end["Day"]], y=[end["Value"]], mode="markers+text" if current else "text",
-            marker=dict(color=color, size=9, line=dict(color="#fff", width=2)),
-            text=[f"{label} {_short_money(end['Value'])}"], textposition="middle right",
-            textfont=dict(color=t.INK if current else t.INK_MUTE, size=12),
-            showlegend=False, hoverinfo="skip", cliponaxis=False,
+            x=[day], y=[y], mode="text", showlegend=False, hoverinfo="skip", cliponaxis=False,
+            text=[_short_money(value)], textposition="middle right",
+            textfont=dict(color=t.INK if index == 0 else t.INK_SOFT, size=13),
         ))
     length = max(int(frame["Day"].max()) for _, frame in series if not frame.empty)
     if not clock.finished:
         figure.add_vline(x=clock.day, line=dict(color=t.INK, width=1, dash="dot"))
     figure.add_hline(y=0, line=dict(color=t.ON_TRACK, width=1))
     figure.update_layout(
-        height=260, margin=dict(l=8, r=110, t=8, b=8), showlegend=False,
+        height=280, margin=dict(l=8, r=64, t=28, b=8), showlegend=True, legend=dict(traceorder="reversed"),
         xaxis=_day_axis(clock.start, max(length, clock.length)), yaxis=_money_axis(),
     )
     return figure
@@ -502,10 +545,10 @@ def sparkline(
     ))
     figure.update_layout(
         # Room under the bars for the term labels; with b=0 they were drawn off the canvas.
-        height=66 if labels else 48, margin=dict(l=0, r=0, t=4, b=18 if labels else 0),
+        height=76 if labels else 48, margin=dict(l=4, r=4, t=4, b=24 if labels else 0),
         showlegend=False, bargap=0.3,
-        xaxis=dict(visible=bool(labels), showgrid=False, ticks="", fixedrange=True,
-                   tickfont=dict(size=10.5, color=label_color)),
+        xaxis=dict(visible=bool(labels), showgrid=False, ticks="", fixedrange=True, automargin=True,
+                   tickfont=dict(size=11.5, color=label_color)),
         yaxis=dict(visible=False, fixedrange=True),
         hoverlabel=dict(bgcolor=t.CARD, font=dict(color=t.INK)),
     )

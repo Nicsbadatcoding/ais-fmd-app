@@ -212,8 +212,8 @@ def css() -> str:
   [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .ais-plan-split) > [data-testid="stColumn"] {{
     flex:1 1 100% !important; width:100% !important; min-width:100% !important; }}
   /* The budget figures wrap to two rows of three instead of clipping their labels. */
-  [class*="st-key-event-plan-fit"] [data-testid="stHorizontalBlock"] {{ flex-wrap:wrap; row-gap:.75rem; }}
-  [class*="st-key-event-plan-fit"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {{
+  [class*="st-key-"][class*="-event-plan-fit"] [data-testid="stHorizontalBlock"] {{ flex-wrap:wrap; row-gap:.75rem; }}
+  [class*="st-key-"][class*="-event-plan-fit"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {{
     flex:1 1 30% !important; min-width:30% !important; }}
 }}
 @media (max-width: 640px) {{
