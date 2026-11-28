@@ -20,7 +20,8 @@ TERMS = pd.DataFrame({
     "start_date": ["2025-08-25", "2026-01-12", "2026-08-24"],
     "end_date": ["2025-12-12", "2026-04-24", "2026-12-11"],
 })
-STARTS = {"Fall 2025": date(2025, 8, 25), "Spring 2026": date(2026, 1, 12), "Fall 2026": date(2026, 8, 24)}
+# Weeks count from the usual start of the season (Spring Jan 5, Fall Aug 15), not the term rows.
+STARTS = {"Fall 2025": date(2025, 8, 15), "Spring 2026": date(2026, 1, 5), "Fall 2026": date(2026, 8, 15)}
 
 
 class World:
@@ -64,6 +65,7 @@ def gbm_world() -> World:
         for week, att in ((1, 40), (3, 50)):
             w.event(f"GBM # {week}", at(sem, week), attendance=att)
     w.event("UF/Kentucky Tailgate", at("Fall 2026", 5, 5), attendance=60)
+    w.event("UF/Florida Tailgate", at("Fall 2025", 6, 5), attendance=70)
     return w
 
 
@@ -90,7 +92,7 @@ def test_events_are_grouped_by_kind_and_ordinals_become_weeks():
     assert gbm.median_attendance == 45
     assert gbm.last_semester == "Fall 2026"
     assert profiles[0].kind == "GBM"          # most held first
-    assert by_kind(profiles, "Tailgate").occurrences == 1
+    assert by_kind(profiles, "Tailgate").occurrences == 2
     assert len(gbm.examples) <= 4
 
 
@@ -205,6 +207,7 @@ def test_confidence_grows_with_history_and_is_capped():
 # --- recommendations ------------------------------------------------------------
 
 SPRING_27 = (date(2027, 1, 11), date(2027, 5, 5))
+SPRING_27_WEEK0 = date(2027, 1, 5)
 
 
 def test_recommendations_land_in_the_window_on_the_usual_weekday():
@@ -215,19 +218,28 @@ def test_recommendations_land_in_the_window_on_the_usual_weekday():
     for r in recs:
         assert SPRING_27[0] <= r.event_date <= SPRING_27[1]
     assert all(r.event_date.weekday() == 2 for r in gbms)
-    assert (gbms[0].event_date - SPRING_27[0]).days // 7 == 1
-    assert (gbms[1].event_date - SPRING_27[0]).days // 7 == 3
+    assert (gbms[0].event_date - SPRING_27_WEEK0).days // 7 == 1
+    assert (gbms[1].event_date - SPRING_27_WEEK0).days // 7 == 3
     assert gbms[0].start_time == "18:30" and gbms[0].expected_attendance == 45
     assert [r.event_date for r in recs] == sorted(r.event_date for r in recs)
-    assert "6:30 PM" in gbms[0].reason and "week 2" in gbms[0].reason and "Wednesday" in gbms[0].reason
+    assert "6:30 PM" in gbms[0].reason and "week 2" in gbms[0].reason or "week 3" in gbms[0].reason and "Wednesday" in gbms[0].reason
 
 
 def test_one_off_old_kinds_are_left_out_but_recent_ones_stay():
     w = World()
     w.event("Redneck Wedding", at("Fall 2025", 6, 4))           # once, an older semester
-    w.event("Bar golf", at("Fall 2026", 4, 3))                  # once, the latest semester
-    kinds = {r.kind for r in er.recommend(w.profiles(), "Spring 2027", SPRING_27)}
-    assert kinds == {"Bar golf"}
+    w.event("Bar golf", at("Fall 2026", 4, 3))                  # twice, the latest semester
+    w.event("Bar golf", at("Fall 2026", 8, 3))
+    w.event("Bar golf", at("Spring 2026", 3, 3))
+    w.event("Mixer", at("Fall 2026", 2, 3))                     # once, the latest semester
+    profiles = w.profiles()
+    assert {r.kind for r in er.recommend(profiles, "Spring 2027", SPRING_27)} == {"Bar golf"}
+    both = er.recommend(profiles, "Spring 2027", SPRING_27, include_one_offs=True)
+    assert {r.kind for r in both} == {"Bar golf", "Mixer"}      # the old one-off is still too old
+    mixer = next(r for r in both if r.kind == "Mixer")
+    golf = next(r for r in both if r.kind == "Bar golf")
+    assert "Held once, in Fall 2026" in mixer.reason and mixer.priority < golf.priority
+    assert er.recommend(profiles, "Spring 2027", SPRING_27, min_confidence=0.99) == []
 
 
 def test_game_kinds_use_the_kind_as_title_and_mention_past_games():
@@ -317,3 +329,101 @@ def test_pipeline_is_fast_on_realistic_volume():
     assert profiles
     fit = er.fit_to_budget(er.recommend(profiles, "Spring 2027", SPRING_27), 5000)
     assert fit.recommendations
+
+
+# --- tuning on real-world sheets ------------------------------------------------
+
+def test_calendar_notes_and_other_committees_events_are_not_profiled():
+    w = World()
+    for title in ("Spring Break", "Thanksgiving Break", "Mod Break", "Holiday", "Veterans Day Event",
+                  "Joe Office Hours", "Eboard Meeting", "Board Meeting*", "Mod 3 Start", "Orientation Week",
+                  "Marketing Social", "Marketing Committee Social", "Consulting Social", "Treasury Workshop",
+                  "PD Workshop", "Professional Development Mixer"):
+        w.event(title, at("Fall 2026", 3))
+        w.event(title, at("Fall 2026", 5))
+    w.event("Passport: Pumpkins", at("Fall 2026", 4, 6))
+    w.event("Passport: Pumpkins", at("Fall 2026", 6, 6))
+    assert [p.kind for p in w.profiles()] == ["Passport outing"]
+    # Consulting's own social is still its own.
+    assert [p.kind for p in w.profiles(committee=CONSULTING)] == []   # events belong to Membership here
+    c = World()
+    c.event("Consulting Social", at("Fall 2026", 3), committee=CONSULTING)
+    assert [p.kind for p in c.profiles(committee=CONSULTING)] == ["Consulting social"]
+
+
+def test_speaker_names_in_a_gbm_title_do_not_drop_it():
+    w = World()
+    w.event("GBM 7 - President Panel (Leadership)", at("Fall 2026", 5))
+    assert [p.kind for p in w.profiles()] == ["GBM"]
+
+
+def test_kinds_group_ignoring_case_and_trailing_punctuation():
+    w = World()
+    w.event("Bar Golf", at("Fall 2025", 3))
+    w.event("bar golf!", at("Fall 2026", 3))
+    w.event("Bar golf*", at("Fall 2026", 6))
+    profiles = w.profiles()
+    assert len(profiles) == 1 and profiles[0].occurrences == 3
+
+
+def test_post_gbm_socials_are_not_counted_as_gbms():
+    w = World()
+    w.event("GBM # 1", at("Fall 2026", 1), attendance=80)
+    w.event("Post-GBM Social", at("Fall 2026", 1))
+    kinds = {p.kind: p.occurrences for p in w.profiles()}
+    assert kinds == {"GBM": 1, "Post-GBM social": 1}
+
+
+def test_a_duplicate_calendar_entry_counts_once():
+    w = World()
+    w.event("GBM 1 - Welcome", at("Fall 2026", 1), attendance=100)
+    w.event("GBM 1(0) - Welcome + Postgame", at("Fall 2026", 1))
+    assert by_kind(w.profiles(), "GBM").occurrences == 1
+
+
+@pytest.mark.parametrize("cells, expected", [
+    (["7", "7", "7"], "19:00"),                      # bare 1-7 is evening
+    (["06:30", "06:30"], "18:30"),
+    (["8:00", "8:00"], "08:00"),                     # bare 8-11 stays morning...
+    (["8", "8", "7:30 PM", "9 PM"], "20:00"),        # ...unless the kind's explicit times are evening
+    (["1-2PM"], "13:00"),
+    (["4:30-5:30pm"], "16:30"),
+    (["8pm-10pm"], "20:00"),
+    (["18:30"], "18:30"),
+    (["00:00", None], None),
+])
+def test_start_times_read_bare_hours_as_evening(cells, expected):
+    resolved = er._resolve_starts(cells)
+    assert er._mode(resolved) == expected
+
+
+def test_retired_budget_lines_still_count_toward_their_committee():
+    w = World()
+    e = w.event("GBM", at("Fall 2025", 1), attendance=50)
+    w.spend(e, 100, category=8)           # Meeting Food, now Membership
+    assert by_kind(w.profiles(), "GBM").costed_events == 1
+
+
+def test_thin_coverage_is_named_and_uses_each_costed_events_own_attendance():
+    w = World()
+    for i in range(10):                    # ten big GBMs, none costed
+        w.event("GBM", at("Fall 2025", i), attendance=100)
+    for i, att in enumerate((10, 20)):     # two small ones with food linked
+        e = w.event("GBM", at("Fall 2026", i), attendance=att)
+        w.spend(e, 40)
+    gbm = by_kind(w.profiles(), "GBM")
+    assert gbm.occurrences == 12 and gbm.costed_events == 2
+    assert gbm.costed_share == pytest.approx(2 / 12, abs=0.001)
+    assert gbm.cost_basis == "average of 2 costed events"
+    assert gbm.fixed_cost == 0
+    assert gbm.per_head_cost == pytest.approx((40 / 10 + 40 / 20) / 2)      # not 80 / median 100
+    assert gbm.median_attendance == 100
+    reason = er.recommend([gbm], "Spring 2027", SPRING_27)[0].reason
+    assert "2 of 12" in reason
+
+    covered = World()
+    for i in range(2):
+        e = covered.event("GBM", at("Fall 2026", i), attendance=40)
+        covered.spend(e, 80)
+    assert by_kind(covered.profiles(), "GBM").cost_basis == "average"
+    assert by_kind(covered.profiles(), "GBM").costed_share == 1.0

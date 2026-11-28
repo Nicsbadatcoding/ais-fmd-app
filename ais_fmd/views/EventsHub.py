@@ -17,7 +17,8 @@ from __future__ import annotations
 from ais_fmd import auth
 from ais_fmd.ui import shell
 
-auth.current_user()
+# Every view below gates itself too; this is the floor for the nav entry.
+auth.require(auth.Role.MEMBER)
 
 shell.hub(
     "events_hub",

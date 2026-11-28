@@ -70,7 +70,7 @@ python scripts/mirror_supabase.py sandbox_data/supabase-export                  
 python scripts/seed_events_sandbox.py
 ```
 
-Note: live transactions still use the retired budget lines (8, 12, 13, 14, 15, 16, 18), which
-`mirror_supabase.py` does not create as committees, so its inserts fail on a foreign key.
-Until that script copies `BUDGET_LINES` instead of `COMMITTEES`, run it with
-`mirror_supabase.COMMITTEES = ais_fmd.config.categories.BUDGET_LINES` set first.
+
+The seed's step 0 folds the retired budget lines (8, 12-16, 18) into their committees in the
+sandbox file, the same transformation as migration 017 (`--fold-retired-lines` runs it alone,
+`--skip-fold` skips it). It never touches Supabase.

@@ -176,16 +176,16 @@ def css() -> str:
 .pc-chip b {{ display:block; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 .pc-meta {{ display:block; color:{t.INK_MUTE}; font-size:.68rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 .pc-chip.is-planned {{ background:{t.SUBTLE}; background:color-mix(in srgb, var(--c) 16%, {t.CARD}); cursor:grab; }}
-.pc-chip.is-suggested, .pc-chip.is-suggested_over_budget {{ background:transparent; border:1.5px dashed var(--c);
-  border-left-width:3px; opacity:.62; color:{t.INK_SOFT}; cursor:grab; padding-right:22px; }}
-.pc-chip.is-suggested_over_budget {{ --c:{t.INK_MUTE}; opacity:.42; }}
+.pc-chip.is-suggested, .pc-chip.is-suggested_over_budget {{ background:{t.SUBTLE}; border:1.5px dashed {t.INK_MUTE};
+  border-left-width:3px; opacity:.72; color:{t.INK_MUTE}; cursor:grab; padding-right:22px; }}
+.pc-chip.is-suggested_over_budget {{ opacity:.45; border-style:dotted; }}
 .pc-chip.is-suggested:hover, .pc-chip.is-suggested_over_budget:hover {{ opacity:.9; }}
 .pc-chip.is-club {{ background:{t.SUBTLE}; color:{t.INK_MUTE}; font-size:.7rem; border-left-color:{t.INK_MUTE}; cursor:default; opacity:.85; }}
 .pc-chip.is-club b {{ font-weight:500; }}
 .pc-chip.dragging {{ opacity:.35; }}
 .pc-chip:focus-visible, .pc-pick:focus-visible {{ outline:2px solid {t.ACCENT}; outline-offset:1px; }}
 .pc-pick {{ position:absolute; top:2px; right:2px; width:18px; height:18px; border-radius:9px; border:0; padding:0;
-  background:{t.INK}; color:{t.ON_INK}; font-size:.8rem; line-height:18px; cursor:pointer; }}
+  background:{t.GRID}; color:{t.INK_SOFT}; font-size:.8rem; line-height:18px; cursor:pointer; }}
 .pc-agenda {{ display:none; margin-top:.5rem; }}
 .pc-agenda-day {{ display:flex; gap:12px; padding:10px 12px; background:{t.CARD}; border-radius:12px;
   box-shadow:{t.SHADOW}; margin-bottom:8px; }}
@@ -204,6 +204,20 @@ def css() -> str:
 }}
 </style>
 """
+
+
+def legend_markup() -> str:
+    """A one-line key to the four chip styles, in this session's colours."""
+    t = theme.tokens()
+    swatch = "display:inline-block;width:22px;height:10px;border-radius:3px;margin-right:5px;vertical-align:middle;"
+    items = [
+        ("Planned", f"{swatch}background:{t.ACCENT};"),
+        ("Suggested", f"{swatch}background:{t.SUBTLE};border:1.5px dashed {t.INK_MUTE};opacity:.8;box-sizing:border-box;"),
+        ("Over budget", f"{swatch}background:{t.SUBTLE};border:1.5px dotted {t.INK_MUTE};opacity:.45;box-sizing:border-box;"),
+        ("Club calendar", f"{swatch}background:{t.SUBTLE};border-left:3px solid {t.INK_MUTE};box-sizing:border-box;"),
+    ]
+    body = "".join(f'<span style="margin-right:14px"><i style="{style}"></i>{label}</span>' for label, style in items)
+    return f'<div class="pc-legend" style="font-size:.78rem;color:{t.INK_SOFT};margin:.2rem 0">{body}</div>'
 
 
 def parse_trigger(raw: object) -> CalendarEvent | None:
@@ -234,7 +248,8 @@ def parse_trigger(raw: object) -> CalendarEvent | None:
 
 def _chip_html(item: CalendarItem, *, editable: bool) -> str:
     state = item.state if item.state in STATES else PLANNED
-    color = item.color or theme.tokens().INK_MUTE
+    # Ghosts are neutral grey whatever the committee's colour: only planned chips carry it.
+    color = (item.color if state == PLANNED else None) or theme.tokens().INK_MUTE
     draggable = editable and state in _DRAGGABLE
     attrs = [
         f'class="pc-chip is-{state}"',

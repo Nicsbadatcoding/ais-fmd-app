@@ -268,6 +268,9 @@ def test_add_all_that_fit_adds_only_what_fits_the_budget(seeded_db, use_db, fixe
     semester = _semester(app)
     app.number_input(key=f"event_plan_assumed_{MEMBERSHIP}_{semester}").set_value(1000.0).run()
     _button(app, "Add all that fit").click().run()
+    assert _saved(semester).empty, "asks once before adding"
+    assert any(r"Add 2 events, about \$500" in str(w.value) for w in app.warning)
+    _button(app, "Yes, add them").click().run()
     assert sorted(_saved(semester)["title"]) == ["GBM", "Social"]
 
 
@@ -327,3 +330,25 @@ def test_the_real_recommender_runs_on_the_seeded_history(seeded_db, use_db):
     use_db(seeded_db)
     app = run_as(OFFICER, MEMBERSHIP)
     assert_clean(app, "Plan with the real recommender")
+
+
+def test_repeated_kinds_share_one_card_and_over_budget_ones_are_collapsed(seeded_db, use_db, monkeypatch):
+    use_db(seeded_db)
+    monkeypatch.setattr(recommender, "build_profiles", lambda *a, **k: [object()])
+
+    def recommend(profiles, semester, window, **kw):
+        recs = []
+        for n in range(3):
+            recs += [r for r in _recs(semester, window) if r.kind == "GBM"][:1]
+        return [recommender.Recommendation(**{**r.__dict__, "key": f"{r.key}-{i}", "event_date": r.event_date + timedelta(days=7 * i)})
+                for i, r in enumerate(recs)] + [r for r in _recs(semester, window) if r.kind == "Formal"]
+
+    monkeypatch.setattr(recommender, "recommend", recommend)
+    app = run_as(OFFICER, MEMBERSHIP)
+    assert_clean(app, "grouped suggestions")
+    semester = _semester(app)
+    app.number_input(key=f"event_plan_assumed_{MEMBERSHIP}_{semester}").set_value(2000.0).run()
+    text = " ".join(str(m.value) for m in app.markdown)
+    assert text.count("GBM · 3 this semester") == 1, "one card for the three GBMs"
+    assert any(b.label == "Add all 3" for b in app.button)
+    assert any(e.label.startswith("Over the budget (1)") for e in app.expander)

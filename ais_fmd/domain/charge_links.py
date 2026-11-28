@@ -36,6 +36,7 @@ from datetime import date, timedelta
 import pandas as pd
 
 from ..config import categories
+from . import event_ideas, event_recommender
 from . import events as events_domain
 
 CONFIRMED, INFERRED, SUGGESTED, UNLINKED = "confirmed", "inferred", "suggested", "unlinked"
@@ -63,6 +64,7 @@ class ChargeItem:
     confidence_label: str | None = None   # "High" / "Medium" / "Low" for an inferred or suggested link
     reason: str | None = None
     week: date | None = None
+    likely: bool = False         # a tier-2 inferred link ("Likely: ..."): weaker evidence
 
 
 @dataclass(frozen=True)
@@ -173,6 +175,40 @@ def _int_or_none(value) -> int | None:
     return None if pd.isna(number) else int(number)
 
 
+def is_calendar_note(title) -> bool:
+    """Calendar notes (VP Apps Close, breaks, e-board) are not events anyone spends on."""
+    text = str(title or "")
+    return bool(event_recommender._NOT_EVENT.search(text) or event_ideas._NOT_EVENTS.search(text))
+
+
+def _suggest(tx: pd.DataFrame, ev: pd.DataFrame, ln: pd.DataFrame, committees, money_ids) -> dict[int, events_domain.Suggestion]:
+    """
+    Rule suggestions, never to a calendar note, and to the charge's own
+    committee's events. A charge with none of those nearby may be pointed at
+    another committee's event only when the match is High confidence, and
+    never for a VP (`money_ids` set).
+    """
+    out: dict[int, events_domain.Suggestion] = {}
+    if tx.empty or ev.empty:
+        return out
+    real = ev[~ev["title"].map(is_calendar_note)]
+    if real.empty:
+        return out
+    owner = tx["budget_category"].map(categories.current_committee_id)
+    ev_committee = pd.to_numeric(real["committee_id"], errors="coerce")
+    for cid in {c for c in owner if c is not None and not pd.isna(c)}:
+        group = tx[owner == cid]
+        same = real[ev_committee == cid]
+        for s in events_domain.suggest_links(group, same, ln, committees):
+            out[s.transaction_id] = s
+    if money_ids is None:
+        rest = tx[~tx["transactionid"].isin(out)]
+        for s in events_domain.suggest_links(rest, real, ln, committees):
+            if s.confidence == events_domain.HIGH:
+                out[s.transaction_id] = s
+    return out
+
+
 def category_label(budget_category, purpose) -> str:
     """'Membership · Meeting Food': the committee line and the purpose the app categorized it to."""
     committee = categories.committee_name(budget_category)
@@ -255,11 +291,12 @@ def build(
             ev if money_ids is None
             else ev[pd.to_numeric(ev["committee_id"], errors="coerce").isin(money_ids)]
         )
-        for suggestion in events_domain.suggest_links(scoped_tx, allowed_events, ln, committees):
-            suggestions[suggestion.transaction_id] = suggestion
+        suggestions = _suggest(scoped_tx, allowed_events, ln, committees, money_ids)
 
     # Which charges and events are in the picture.
-    in_range_events = {eid for eid, row in event_rows.items() if start <= row["_day"] <= end}
+    linked_events = {int(l["event_id"]) for tid, l in link_by_tx.items() if tid in charge_rows}
+    in_range_events = {eid for eid, row in event_rows.items() if start <= row["_day"] <= end
+                       and (eid in linked_events or not is_calendar_note(row.get("title")))}
     in_range_charges = {tid for tid, row in charge_rows.items() if start <= row["_day"] <= end}
     for tid in list(charge_rows):
         link = link_by_tx.get(tid)
@@ -291,6 +328,7 @@ def build(
         link = link_by_tx.get(tid)
         suggestion = suggestions.get(tid)
         event_id = confidence = reason = label = None
+        likely = False
         if link and int(link["event_id"]) in event_rows:
             state = _link_state(link)
             event_id = int(link["event_id"])
@@ -298,6 +336,8 @@ def build(
                 else float(link["confidence"])
             reason = None if link.get("reason") is None or pd.isna(link.get("reason")) else str(link["reason"])
             label = confidence_label(confidence) if state == INFERRED else None
+            if reason and reason.lower().startswith("likely:"):
+                likely, reason = True, reason.split(":", 1)[1].strip()
         elif suggestion:
             state, event_id, reason, label = SUGGESTED, suggestion.event_id, suggestion.reason, suggestion.confidence
         else:
@@ -308,7 +348,7 @@ def build(
             id=tid, day=row["_day"], amount=row["_amount"], label=events_domain.purchase_label(details) or "Charge",
             details=details, committee_id=cid, category=category_label(row.get("budget_category"), row.get("purpose")),
             color_key=cid, state=state, event_id=event_id, confidence=confidence, confidence_label=label,
-            reason=reason, week=week_start(row["_day"]),
+            reason=reason, week=week_start(row["_day"]), likely=likely,
         )
         if event_id is not None and state != UNLINKED:
             edges.append(Edge(tid, event_id, state))

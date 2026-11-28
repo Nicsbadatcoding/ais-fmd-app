@@ -334,7 +334,7 @@ else:
     if charge.reason:
         extra = f" ({round(charge.confidence * 100)}% sure)" if charge.confidence is not None else (
             f" ({charge.confidence_label} confidence)" if charge.confidence_label else "")
-        shell.say(f"Why: {escape(charge.reason)}{extra}", caption=True)
+        shell.say(f"{'Likely match (weaker evidence): ' if charge.likely else 'Why: '}{escape(charge.reason)}{extra}", caption=True)
 
     if not can_act:
         shell.say("Read-only: the treasurer and the committee's VP confirm links.", caption=True)

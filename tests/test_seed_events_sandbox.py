@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from ais_fmd.config.categories import COMMITTEES
+from ais_fmd.config.categories import BUDGET_LINES
 from ais_fmd.data.sqlite_backend import SqliteBackend
 from ais_fmd.domain.dedupe import split_new_and_duplicate
 
@@ -44,7 +44,7 @@ def world(tmp_path):
     with backend._connect() as connection:  # noqa: SLF001
         connection.executemany(
             "INSERT OR REPLACE INTO committees (CommitteeID, Committee_Name, Committee_Type) VALUES (?, ?, ?)",
-            [(c.id, c.name, c.kind) for c in COMMITTEES],
+            [(c.id, c.name, c.kind) for c in BUDGET_LINES],
         )
         connection.commit()
     backend.insert_term("FA24", "Fall 2024", "2024-05-06", "2024-12-16", "t")
@@ -209,3 +209,85 @@ def test_no_personal_column_survives_into_the_headcount_json(world, tmp_path):
     for secret in ("Zelda", "Quux", "Ignatius", "Frobnitz", "free text", "@"):
         assert secret not in text
     assert set(rows[0]) == {"form_title", "event_title_match", "event_date", "headcount", "method", "kind"}
+
+
+def _add_charge(backend, details, amount, day, category):
+    rows = [{"transaction_date": day, "amount": amount, "budget_category": category, "purpose": None,
+             "details": details, "account": "Wells"}]
+    stored = backend.fetch_transactions().to_dict("records")
+    assert backend.insert_transactions(split_new_and_duplicate(rows, stored).new, "t2", "t").ok
+
+
+def test_tier_two_proposes_a_dim_likely_link_and_never_touches_existing_ones(world):
+    backend, sources = world
+    _seed_events(backend, sources)
+    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/03 RAISING CANES", -50.0, "2024-09-03", 5)
+    tier1, dropped = seed.infer_links(backend)
+    assert dropped.get("date and committee only", 0) >= 1  # tier 1 won't defend it
+    backend.record_inferred_links(tier1, seed.ACTOR_LINKS)
+
+    likely, _ = seed.infer_likely_links(backend)
+    assert len(likely) == 1
+    only = likely[0]
+    assert 0.35 <= only["confidence"] <= 0.5 and only["reason"].startswith("Likely: ")
+    gbm = int(backend.fetch_events().query("title == 'GBM 2'")["event_id"].iloc[0])
+    assert only["event_id"] == gbm
+
+    assert backend.record_inferred_links(likely, seed.ACTOR_LINKS).updated == 1
+    again, _ = seed.infer_likely_links(backend)  # linked now, so nothing more to propose
+    assert again == []
+    before = backend.fetch_event_links().set_index("transaction_id")["event_id"].to_dict()
+    backend.record_inferred_links(likely, seed.ACTOR_LINKS)
+    assert backend.fetch_event_links().set_index("transaction_id")["event_id"].to_dict() == before
+
+
+def test_tier_two_skips_ledger_rows_and_ties(world):
+    backend, sources = world
+    _seed_events(backend, sources)
+    backend.record_inferred_links(seed.infer_links(backend)[0], seed.ACTOR_LINKS)  # tier 1 first, as the script does
+    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/03 RAISING CANES", -50.0, "2024-09-03", 3)  # Transfers
+    assert seed.infer_likely_links(backend)[0] == []
+    # a second food event on the same day as GBM 2 ties it: no proposal
+    extra = seed.Event(event_date=pd.Timestamp("2024-09-04").date(), title="Coffee Meeting", term_id="FA24",
+                       committee_id=5, source="t")
+    backend.sync_events([extra.as_row()], "t")
+    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/04 RAISING CANES", -20.0, "2024-09-04", 5)
+    assert seed.infer_likely_links(backend)[0] == []
+
+
+def test_fold_moves_retired_lines_adds_budgets_and_is_idempotent(world):
+    backend, _ = world
+    backend.upsert_budgets("FA24", {5: 1000.0, 8: 300.0, 18: 200.0, 7: 50.0}, "t")
+    _add_charge(backend, "PUBLIX", -10.0, "2024-09-01", 8)
+    _add_charge(backend, "THE GROVE", -90.0, "2024-09-02", 18)
+    with backend._connect() as connection:  # noqa: SLF001
+        connection.execute("UPDATE transactions SET purpose = 'Kept note' WHERE details = 'THE GROVE'")
+        connection.commit()
+
+    first = seed.fold_retired_lines(backend)
+    assert "error" not in first
+    assert first["transactions"] == {"8 Meeting Food -> 5": 1, "18 Formal -> 5": 1}
+    assert first["budget_rows"] == 2 and first["budgets_added"] == 500.0
+    txns = backend.fetch_transactions().set_index("details")
+    assert int(txns.loc["PUBLIX", "budget_category"]) == 5 and txns.loc["PUBLIX", "purpose"] == "Meeting Food"
+    assert int(txns.loc["THE GROVE", "budget_category"]) == 5 and txns.loc["THE GROVE", "purpose"] == "Kept note"
+    with backend._connect() as connection:  # noqa: SLF001
+        rows = dict(connection.execute("SELECT committeeid, budget_amount FROM committeebudgets WHERE termid='FA24'").fetchall())
+        ids = {r[0] for r in connection.execute("SELECT CommitteeID FROM committees")}
+        audits = connection.execute("SELECT COUNT(*) FROM transaction_audit WHERE action = 'fold_retired_lines'").fetchone()[0]
+    assert rows == {5: 1500.0, 7: 50.0} and not ({8, 12, 13, 14, 15, 16, 18} & ids) and audits == 1
+
+    second = seed.fold_retired_lines(backend)
+    assert second["transactions"] == {} and second["budget_rows"] == 0
+    with backend._connect() as connection:  # noqa: SLF001
+        assert connection.execute("SELECT COUNT(*) FROM transaction_audit WHERE action = 'fold_retired_lines'").fetchone()[0] == 1
+
+
+def test_link_rules_read_the_retired_line_from_the_purpose_after_the_fold(world):
+    backend, sources = world
+    _seed_events(backend, sources)
+    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/03 RANDOM EATERY", -50.0, "2024-09-03", 8)
+    seed.fold_retired_lines(backend)
+    tier1, _ = seed.infer_links(backend)
+    eatery = int(backend.fetch_transactions().query("details.str.contains('RANDOM EATERY')", engine="python")["transactionid"].iloc[0])
+    assert eatery in {link["transaction_id"] for link in tier1}  # the "Meeting Food" purpose still names a GBM

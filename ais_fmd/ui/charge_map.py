@@ -86,6 +86,8 @@ export default function (component) {
       const path = document.createElementNS(NS, 'path');
       path.setAttribute('d', 'M' + x1 + ' ' + y1 + ' C' + mid + ' ' + y1 + ',' + mid + ' ' + y2 + ',' + x2 + ' ' + y2);
       path.setAttribute('class', 'cm-line ' + charge.dataset.state);
+      const conf = parseFloat(charge.dataset.conf);
+      if (!isNaN(conf)) path.style.opacity = String(Math.max(0.3, Math.min(1, 0.25 + conf * 0.9)));
       path.dataset.charge = charge.dataset.charge;
       path.dataset.event = charge.dataset.event;
       svg.appendChild(path);
@@ -216,8 +218,9 @@ def css() -> str:
 .cm-line.confirmed {{ stroke:var(--ok); }}
 .cm-line.inferred {{ stroke:var(--warn); stroke-dasharray:7 5; }}
 .cm-line.suggested {{ stroke:var(--mute); stroke-dasharray:2 5; stroke-linecap:round; opacity:.55; }}
-.cm.has-hl .cm-line {{ opacity:.15; }}
-.cm.has-hl .cm-line.hl {{ opacity:1; stroke-width:2.8; }}
+.cm.has-hl .cm-line {{ opacity:.15 !important; }}
+.cm.has-hl .cm-line.hl {{ opacity:1 !important; stroke-width:2.8; }}
+.cm-charge[data-weak] {{ opacity:.78; }}
 .cm-head {{ display:grid; grid-template-columns:minmax(0,1.15fr) minmax(70px,.5fr) minmax(0,1fr); font-size:.72rem;
   color:var(--mute); text-transform:uppercase; letter-spacing:.05em; padding:0 4px; }}
 .cm-head span:last-child {{ grid-column:3; }}
@@ -274,16 +277,21 @@ def _charge_box(charge: cl.ChargeItem, *, selected: bool, draggable: bool) -> st
     color = committee_charts.committee_color(charge.color_key)
     word = STATE_WORDS[charge.state]
     if charge.state == cl.INFERRED:
-        word += f" {round(charge.confidence * 100)}%" if charge.confidence is not None else (
-            f" · {charge.confidence_label}" if charge.confidence_label else "")
+        word = ("Likely " if charge.likely else "Inferred ") + (f"{round(charge.confidence * 100)}%" if charge.confidence is not None else "")
+        word = word.strip() if charge.confidence is not None else word + (
+            f"· {charge.confidence_label}" if charge.confidence_label else "")
     elif charge.state == cl.SUGGESTED and charge.confidence_label:
         word += f" · {charge.confidence_label}"
     tip = charge.details + (f"\n{charge.reason}" if charge.reason else "")
     attrs = f' data-event="{charge.event_id}"' if charge.event_id is not None and charge.state != cl.UNLINKED else ""
     drag = ' draggable="true"' if draggable else ""
+    weak = charge.state == cl.INFERRED and (charge.likely or (charge.confidence is not None and charge.confidence < 0.5))
+    conf = f' data-conf="{charge.confidence:.2f}"' if charge.state == cl.INFERRED and charge.confidence is not None else ""
+    if weak:
+        conf += ' data-weak="1"'
     return (
         f'<div class="cm-charge {charge.state}{" sel" if selected else ""}" data-charge="{charge.id}" '
-        f'data-state="{charge.state}"{attrs} data-pick="select:{charge.id}" role="button" tabindex="0"{drag} '
+        f'data-state="{charge.state}"{attrs}{conf} data-pick="select:{charge.id}" role="button" tabindex="0"{drag} '
         f'style="--c:{color}" title="{escape(tip, quote=True)}">'
         f'<div class="cm-top"><b>{escape(charge.label)}</b><span class="cm-amt">{_money(charge.amount)}</span></div>'
         f'<div class="cm-meta"><span>{_day(charge.day)}</span>'
@@ -294,7 +302,7 @@ def _charge_box(charge: cl.ChargeItem, *, selected: bool, draggable: bool) -> st
 
 def _event_card(event: cl.EventItem, *, droppable: bool, in_list: bool = False) -> str:
     color = committee_charts.committee_color(event.color_key)
-    facts = [_day(event.day)]
+    facts = [f"{event.day:%a} {_day(event.day)}"]
     if event.attendance is not None:
         facts.append(f"{event.attendance} came")
     if event.money_visible:

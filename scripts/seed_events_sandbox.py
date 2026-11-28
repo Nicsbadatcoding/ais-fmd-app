@@ -14,6 +14,14 @@ touches live Supabase; it reads local files and writes the local SQLite sandbox
 
 What it does, in order (re-running adds nothing new):
 
+ 0) FOLD. The mirror is pre-migration-017, so Formal, Passport, Meeting Food and
+    other retired lines are still separate committees. `fold_retired_lines`
+    applies 017's transformation to the SANDBOX file only (never Supabase) so the
+    Membership VP's scope (committee 5) sees those charges: category moved to
+    the receiving committee, old line's name kept as the purpose, term budgets
+    added into the receiving committee, retired committee rows deleted. Also
+    runnable alone as --fold-retired-lines; skip it with --skip-fold.
+
  a) EVENTS. Reads the Membership "AIS Event Schedule" workbooks in
     <sources>/schedules/ with `parse_schedule_workbook` and stores them
     (actor "seed: event schedules"). Three adjustments for old workbooks:
@@ -55,6 +63,13 @@ What it does, in order (re-running adds nothing new):
       - stored confidence = score / 2, capped at 1.0, 2 decimals (the rules'
         best realistic score is about 2.25; 1.0 means "as sure as rules get").
 
+ c2) TIER 2. Charges still unlinked on Membership/Consulting lines get a lower
+    confidence "Likely: ..." proposal (0.35 to 0.5) when the event is on the same
+    committee, the spend was the day of or up to 3 days before it (a
+    reimbursement up to 14 days after), the merchant's kind fits the event's
+    kind, and no other event ties it. See the tier-2 comment block for the exact
+    rule and confidence mapping. Tier 1 runs first and is unchanged.
+
  d) SUMMARY. Per term: events, events with attendance, charges linked, and the
     dollars linked by committee.
 """
@@ -65,6 +80,7 @@ import argparse
 import io
 import json
 import re
+import sqlite3
 import sys
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -74,14 +90,18 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ais_fmd.config.categories import COMMITTEE_BY_ID, LINE_BY_ID, current_committee_id
+from ais_fmd.config.categories import COMMITTEE_BY_ID, LINE_BY_ID, RETIRED_LINES, current_committee_id
 from ais_fmd.data.sqlite_backend import SqliteBackend
 from ais_fmd.domain.events import (
+    EVENT_KINDS,
     HIGH,
     MEDIUM,
+    MERCHANT_KINDS,
     Event,
     _norm,
+    _tokens,
     parse_schedule_workbook,
+    spend_day,
     suggest_links,
 )
 
@@ -120,10 +140,9 @@ def _has_content_signal(reason: str) -> bool:
     return bool(KIND_SIGNAL.search(reason)) and "Reimbursed" not in reason
 
 
-def _line_names_event(category: object, event_title: str) -> bool:
-    if pd.isna(category) or int(category) not in LINE_WORDS:
-        return False
-    return LINE_WORDS[int(category)] in event_title.split()
+def _line_names_event(line: int | None, event_title: str) -> bool:
+    """`line` is the effective retired line (see effective_line), not the stored category."""
+    return line in LINE_WORDS and LINE_WORDS[line] in event_title.split()
 
 
 # Headcount form specs. A form is matched to its spec by a lower-case piece of
@@ -149,6 +168,90 @@ SENIOR_WEEK_ACTIVITIES = [
     ("bar golf", ["bar", "golf"]),
     ("tailgate", ["tailgate"]),
 ]
+
+
+# --- (0) fold the retired budget lines (sandbox only) ----------------------------------
+
+ACTOR_FOLD = "seed: fold retired lines"
+# Tables migration 017 repoints by committee_id (the sandbox may lack some).
+FOLD_COMMITTEE_TABLES = ("merchants", "profiles", "committee_plan_lines", "budget_requests",
+                         "reimbursements", "events")
+
+
+def fold_retired_lines(backend: SqliteBackend, actor: str = ACTOR_FOLD) -> dict:
+    """
+    Apply migration 017 (ais_fmd/data/migrations/017_seven_committees.sql) to the
+    SANDBOX SQLite file, step for step. It never touches Supabase.
+
+    The live mirror is pre-017, so Formal, Passport and Meeting Food charges
+    still sit on retired lines 18, 16 and 8 and a Membership VP (who sees
+    committee 5 only) cannot see them. 017 does, in one transaction:
+      1. transactions: budget_category -> the receiving committee, and purpose
+         set to the old line's name where it was blank (an existing purpose is
+         kept), per config.categories.RETIRED_LINES;
+      2. committeebudgets: each retired line's term budget is ADDED into the
+         receiving committee's (created if absent), then the retired rows go;
+      3. merchants, profiles, committee_plan_lines, budget_requests,
+         reimbursements and events: committee_id repointed;
+      4. committee rows for the retired lines deleted, last.
+    Re-running finds nothing on a retired line and changes nothing. One audit
+    line records a run that moved anything. Returns what moved.
+    """
+    summary: dict = {"transactions": {}, "budgets_added": 0.0, "budget_rows": 0, "repointed": {}, "committees_deleted": 0}
+    try:
+        with backend._connect() as connection:  # noqa: SLF001
+            tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for old, (new, purpose) in RETIRED_LINES.items():
+                moved = connection.execute(
+                    "UPDATE transactions SET purpose = COALESCE(NULLIF(purpose, ''), ?), budget_category = ? "
+                    "WHERE budget_category = ?", (purpose, new, old)).rowcount
+                if moved:
+                    summary["transactions"][f"{old} {purpose} -> {new}"] = moved
+            for old, (new, _) in RETIRED_LINES.items():
+                for termid, amount in connection.execute(
+                        "SELECT termid, SUM(budget_amount) FROM committeebudgets WHERE committeeid = ? GROUP BY termid",
+                        (old,)).fetchall():
+                    connection.execute(
+                        "INSERT INTO committeebudgets (termid, committeeid, budget_amount) VALUES (?, ?, ?) "
+                        "ON CONFLICT (termid, committeeid) DO UPDATE SET "
+                        "budget_amount = COALESCE(committeebudgets.budget_amount, 0) + COALESCE(excluded.budget_amount, 0)",
+                        (termid, new, amount))
+                    summary["budgets_added"] += float(amount or 0)
+                    summary["budget_rows"] += 1
+                connection.execute("DELETE FROM committeebudgets WHERE committeeid = ?", (old,))
+            for table in FOLD_COMMITTEE_TABLES:
+                if table not in tables:
+                    continue
+                for old, (new, _) in RETIRED_LINES.items():
+                    n = connection.execute(f"UPDATE {table} SET committee_id = ? WHERE committee_id = ?", (new, old)).rowcount
+                    if n:
+                        summary["repointed"][table] = summary["repointed"].get(table, 0) + n
+            summary["committees_deleted"] = connection.execute(
+                f"DELETE FROM committees WHERE CommitteeID IN ({', '.join('?' * len(RETIRED_LINES))})",
+                tuple(RETIRED_LINES)).rowcount
+            if summary["transactions"] or summary["budget_rows"] or summary["repointed"]:
+                backend._audit(  # noqa: SLF001
+                    connection, transaction_id=None, action="fold_retired_lines", actor=actor,
+                    field="budget_category",
+                    new_value=f"{sum(summary['transactions'].values())} charges, "
+                              f"${summary['budgets_added']:,.0f} of budgets added")
+            connection.commit()
+    except sqlite3.Error as exc:
+        summary["error"] = f"{type(exc).__name__}: {exc}"
+    return summary
+
+
+def effective_line(category: object, purpose: object) -> int | None:
+    """
+    The budget line a charge was booked to: its own category if that is a retired
+    line, else the retired line whose name is its purpose (what a folded charge
+    keeps), else None. Lets the link rules read "Passport" or "Formal" before and
+    after the fold.
+    """
+    if not pd.isna(category) and int(category) in RETIRED_LINES:
+        return int(category)
+    text = str(purpose or "").strip().lower()
+    return next((old for old, (_, name) in RETIRED_LINES.items() if text == name.lower()), None)
 
 
 # --- (a) schedules -----------------------------------------------------------------
@@ -391,7 +494,8 @@ def infer_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
             dropped["tied between two events"] += 1
         elif RECURRING.search(str(txn["details"] or "")):
             dropped["subscription or recurring payment"] += 1
-        elif not (_has_content_signal(s.reason) or _line_names_event(txn["budget_category"], titles[s.event_id])):
+        elif not (_has_content_signal(s.reason)
+                  or _line_names_event(effective_line(txn["budget_category"], txn["purpose"]), titles[s.event_id])):
             dropped["date and committee only"] += 1
         else:
             links.append({
@@ -400,6 +504,126 @@ def infer_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
                 "confidence": min(1.0, round(s.score / 2, 2)),
                 "reason": s.reason,
             })
+    return links, dict(dropped)
+
+
+# --- (c2) tier 2: "Likely" links ------------------------------------------------------
+#
+# Tier 1 only keeps what the rules can defend, which leaves most GBM food
+# unlinked and starves the planner's per-event averages. Tier 2 proposes a link
+# for a still-unlinked charge on a Membership or Consulting line (retired lines
+# included, via current_committee_id) when ALL of these hold:
+#   - spent the day of the event or 1-3 days before it (or, for a reimbursement,
+#     up to 14 days after);
+#   - the merchant's kind fits the event's kind (groceries/restaurants for a
+#     GBM, meeting, social or coffee; a bar for a tab, social, tailgate or
+#     watch party; a venue or tickets for a formal, passport outing or game);
+#   - the event is on the same committee as the charge;
+#   - no other event of that committee in the same window is as near (a tie
+#     means "one of these", which is not worth proposing).
+# Confidence is 0.35, +0.05 for the same day, +0.05 when the stored budget line
+# itself names the event (Passport line -> a Passport outing), +0.05 when a
+# specific word of the merchant is also in the event; never above 0.5.
+# The reason starts "Likely: " so screens can show these dashed and tell them
+# from tier 1. They are proposals for a VP to confirm; confirming upgrades them.
+
+TIER2_COMMITTEES = {5, 7}
+TIER2_MERCHANTS: dict[str, tuple[str, ...]] = {
+    "food": MERCHANT_KINDS["food"] + ("panda express", "piesano", "huey magoo", "mi apa", "chick fil a",
+                                      "instacart", "ezcater", "doordash", "grubhub", "bagel", "grill",
+                                      "kitchen", "cafe", "cantina", "subway", "mcdonald", "taco", "wing",
+                                      "dollar tree", "dollar general", "sam's club", "sams club", "aldi",
+                                      "raising cane", "boca fiesta", "samurai", "japanese", "wal-mart", "sushi",
+                                      "bbq", "burger", "restaurant", "lil rudy", "gator beverage", "tommyknocker",
+                                      "tst*", "sq *", "food", "snack"),
+    "bar": MERCHANT_KINDS["bar"] + ("macdinton", "first magnitud", "saloon", "brew",
+                                      "arcade bar", "tommyknocker", "tst*", "sq *", "drinks", "tab"),
+    "venue": MERCHANT_KINDS["venue"] + ("eventbrite", "ticket", "grove", "beach gnv", "hotel"),
+}
+TIER2_EVENTS: dict[str, tuple[str, ...]] = {
+    "food": EVENT_KINDS["food"] + ("social", "dinner", "lunch", "potluck", "orientation", "yoga",
+                                   "committee meeting", "welcome", "kickoff", "bagel"),
+    "bar": EVENT_KINDS["bar"] + ("watch", "crawl", "bar golf", "pregame", "happy hour"),
+    "venue": EVENT_KINDS["venue"] + ("formal", "passport", "football", "soccer", "scavenger"),
+}
+# A retired budget line says what the money was for even when the merchant is unfamiliar.
+LINE_KIND = {8: "food"}
+KIND_PHRASE = {"food": "a food purchase for a meal or meeting", "bar": "a bar or drinks purchase for a social",
+               "venue": "a venue or ticket charge for an outing"}
+TIER2_WINDOW_BEFORE, TIER2_REIMBURSE_DAYS = 3, 14
+LIKELY = "Likely: "
+
+
+def _fits(text: str, table: dict[str, tuple[str, ...]]) -> set[str]:
+    lowered = _norm(text)
+    return {kind for kind, needles in table.items() if any(_norm(n) in lowered for n in needles if _norm(n))}
+
+
+def infer_likely_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
+    """Tier-2 proposals for charges that still have no link. Run after tier 1 is stored."""
+    transactions, events = backend.fetch_transactions(), backend.fetch_events()
+    if transactions.empty or events.empty:
+        return [], {}
+    existing = backend.fetch_event_links()
+    linked = set(existing["transaction_id"].astype(int)) if not existing.empty else set()
+    committee_names = backend.fetch_committees()
+    names = dict(zip(committee_names["CommitteeID"].astype(int), committee_names["Committee_Name"].astype(str)))
+    rows = [
+        {"id": int(e.event_id), "day": pd.to_datetime(e.event_date).date(), "title": str(e.title),
+         "text": f"{e.title} {e.location or ''}", "committee": None if pd.isna(e.committee_id) else int(e.committee_id)}
+        for e in events.itertuples()
+    ]
+    dropped = Counter()
+    links = []
+    for txn in transactions.itertuples():
+        amount = pd.to_numeric(txn.amount, errors="coerce")
+        if pd.isna(amount) or amount >= 0 or int(txn.transactionid) in linked or pd.isna(txn.budget_category):
+            continue
+        category = int(txn.budget_category)
+        committee = current_committee_id(category)
+        if category in NOT_EVENT_SPENDING or committee not in TIER2_COMMITTEES:
+            continue
+        details = str(txn.details or "")
+        if RECURRING.search(details):
+            dropped["subscription or recurring payment"] += 1
+            continue
+        posted = pd.to_datetime(txn.transaction_date, errors="coerce")
+        if pd.isna(posted):
+            continue
+        day = spend_day(details, posted.date())
+        reimbursement = "reimburse" in details.lower() or details.upper().startswith(("ZELLE", "VENMO"))
+        windowed = []
+        for event in rows:
+            if event["committee"] != committee:
+                continue
+            gap = (day - event["day"]).days  # negative: spent before the event
+            if -TIER2_WINDOW_BEFORE <= gap <= 0 or (reimbursement and 0 < gap <= TIER2_REIMBURSE_DAYS):
+                windowed.append((abs(gap), gap, event))
+        if not windowed:
+            continue
+        line = effective_line(category, txn.purpose)
+        merchant = _fits(details, TIER2_MERCHANTS) | ({LINE_KIND[line]} if line in LINE_KIND else set())
+        fitting = sorted(((a, g, ev) for a, g, ev in windowed
+                          if merchant & _fits(ev["text"], TIER2_EVENTS)), key=lambda x: x[0])
+        if not fitting:
+            dropped["merchant kind does not fit the event"] += 1
+            continue
+        best_gap, gap, best = fitting[0]
+        if any(a <= best_gap for a, _, ev in fitting if ev["id"] != best["id"]):
+            dropped["tied with another event"] += 1
+            continue
+        kind = sorted(merchant & _fits(best["text"], TIER2_EVENTS))[0]
+        confidence = (0.35 + (0.05 if gap == 0 else 0)
+                      + (0.05 if _line_names_event(line, _norm(best["title"])) else 0)
+                      + (0.05 if _tokens(details) & _tokens(best["text"]) else 0))
+        when = "same day" if gap == 0 else (f"{-gap} day{'s' if gap < -1 else ''} before" if gap < 0
+                                            else f"reimbursed {gap} days after")
+        links.append({
+            "transaction_id": int(txn.transactionid),
+            "event_id": best["id"],
+            "confidence": round(min(0.5, confidence), 2),
+            "reason": f"{LIKELY}{when}; {KIND_PHRASE[kind]}; the nearest {names.get(committee, 'same-committee')} event.",
+        })
     return links, dict(dropped)
 
 
@@ -431,10 +655,28 @@ def print_summary(backend: SqliteBackend) -> None:
 
 # --- main -----------------------------------------------------------------------------
 
+def print_fold(summary: dict) -> None:
+    if summary.get("error"):
+        print("fold failed (nothing changed):", summary["error"])
+        return
+    moved = sum(summary["transactions"].values())
+    print(f"fold 017    : {moved} charges moved off retired lines" if moved else "fold 017    : nothing to move")
+    for line, n in summary["transactions"].items():
+        print(f"    line {line}: {n}")
+    if summary["budget_rows"]:
+        print(f"    budgets: ${summary['budgets_added']:,.0f} added across {summary['budget_rows']} term rows")
+    if summary["repointed"]:
+        print(f"    repointed: {summary['repointed']}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     parser.add_argument("--db", help="sandbox database (default: the sandbox path in settings)")
     parser.add_argument("--sources", default="sandbox_data/sources")
+    parser.add_argument("--fold-retired-lines", action="store_true",
+                        help="only apply migration 017's retired-line fold to the sandbox DB, then exit")
+    parser.add_argument("--skip-fold", action="store_true",
+                        help="do not run the fold as step 0 (the seed runs it by default)")
     parser.add_argument("--build-headcounts", metavar="FORMS_DIR",
                         help="write form_headcounts.json from a folder of '<form title>.csv' exports, then exit")
     args = parser.parse_args(argv)
@@ -452,9 +694,17 @@ def main(argv: list[str] | None = None) -> int:
             print("  note:", note)
         return 0
 
+    if args.fold_retired_lines:
+        summary = fold_retired_lines(backend)
+        print_fold(summary)
+        return 1 if summary.get("error") else 0
+
     if terms.empty or backend.fetch_transactions().empty:
         print("the sandbox has no terms/charges: run scripts/mirror_supabase.py first")
         return 1
+
+    if not args.skip_fold:
+        print_fold(fold_retired_lines(backend))
 
     events, notes = load_schedule_events(sources / "schedules", terms)
     result = backend.sync_events([e.as_row() for e in events], ACTOR_EVENTS)
@@ -479,6 +729,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"links       : {stored.updated} new inferred, {stored.unchanged} already linked; "
           f"dropped {dropped or 'none'}")
+    likely, dropped2 = infer_likely_links(backend)
+    stored2 = backend.record_inferred_links(likely, ACTOR_LINKS)
+    if stored2.error:
+        print("tier-2 links failed:", stored2.error)
+        return 1
+    print(f"likely links: {stored2.updated} new tier-2 proposals (confidence 0.35-0.5), "
+          f"{stored2.unchanged} already linked; dropped {dropped2 or 'none'}")
     print_summary(backend)
     return 0
 

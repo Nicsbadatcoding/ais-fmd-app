@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import inspect
 import re
 from datetime import date, timedelta
 from html import escape
@@ -174,6 +175,16 @@ def _budget_for(name: str) -> float:
         return 0.0
 
 
+def _fallback_budget(name: str) -> tuple[str, float] | None:
+    """The committee's latest budget for the same season, else its latest of any term (earlier than `name`)."""
+    year, season = _season_year(name)
+    earlier = [n for n in semesters_known if _season_year(n) < (year, season)]
+    figures = [(n, _budget_for(n)) for n in sorted(earlier, key=_season_year, reverse=True)]
+    figures = [(n, b) for n, b in figures if b > 0]
+    same = [f for f in figures if _season_year(f[0])[1] == season]
+    return (same or figures or [None])[0]
+
+
 def _blank(value) -> bool:
     return value is None or (isinstance(value, float) and pd.isna(value))
 
@@ -224,10 +235,16 @@ with shell.card("event-plan-budget", order=1):
             shell.say(f"**{escape(title)}'s budget for {semester}:** {format_currency(budget)}")
             planning_budget = budget
         else:
-            shell.say(f"{escape(title)} has no budget set for {semester} yet. Type the amount you expect, "
-                      "just to plan against. It isn't saved as a budget.", caption=True)
+            fallback = _fallback_budget(semester)
+            if fallback:
+                shell.say(f"Using {fallback[0]}'s {format_currency(fallback[1])} until the treasurer sets {semester}. "
+                          "Change it to plan against another figure; it isn't saved as a budget.", caption=True)
+            else:
+                shell.say(f"{escape(title)} has no budget set for {semester} yet, and none in earlier terms. Type the "
+                          "amount you expect, just to plan against. It isn't saved as a budget.", caption=True)
             planning_budget = float(st.number_input(
                 "Assumed budget", min_value=0.0, max_value=1_000_000.0, step=100.0, format="%.2f",
+                value=float(fallback[1]) if fallback else 0.0,
                 key=f"event_plan_assumed_{committee_id}_{semester}",
             ))
     with share_column:
@@ -248,6 +265,8 @@ if not all_events.empty:
     club_term = all_events[days.map(lambda d: d is not None and not pd.isna(d) and window[0] <= d <= window[1])].copy()
     club_term["day"] = days[club_term.index]
 
+show_one_offs = bool(st.session_state.get(f"event_plan_one_offs_{committee_id}", False))
+extra = {"include_one_offs": show_one_offs} if "include_one_offs" in inspect.signature(recommender.recommend).parameters else {}
 recs: list = []
 if profiles:
     recs = recommender.recommend(
@@ -255,6 +274,7 @@ if profiles:
         planned=planned if not planned.empty else None,
         dismissed=frozenset(dismissed),
         club_events=club_term if not club_term.empty else None,
+        **extra,
     )
 
 
@@ -416,7 +436,10 @@ to_open = st.session_state.pop(OPEN_KEY, None)
 calendar_column, suggestion_column = st.columns([3, 1.45], gap="medium")
 
 with calendar_column:
-    start = TODAY if window[0] <= TODAY <= window[1] else window[0]
+    dated = [pd.to_datetime(r.get("event_date"), errors="coerce") for r in planned_rows]
+    first_days = [d.date() for d in dated if pd.notna(d)] + [r.event_date for r in recs]
+    start = min(first_days) if first_days else (TODAY if window[0] <= TODAY <= window[1] else window[0])
+    shell.html(cal.legend_markup())
     event = cal.plan_calendar(
         start, _items(), key=f"event_plan_cal_{committee_id}_{semester}", editable=can_edit,
         min_month=window[0], max_month=window[1], today=TODAY,
@@ -427,8 +450,8 @@ with calendar_column:
     if event is not None:
         to_open = _from_calendar(event) or to_open
     shell.say(
-        "Solid: your plan. Faded and dashed: suggestions, not planned yet (+ adds one). Grey: already on the club "
-        "calendar. " + ("Drag an event to another day, or click it to edit. Click an empty day to add one."
+        "Solid: your plan. Grey and dashed: suggestions, not planned yet (+ adds one). Plain grey: already on the "
+        "club calendar. " + ("Drag an event to another day, or click it to edit. Click an empty day to add one."
                         if can_edit else "Only the committee's VP edits the plan."),
         caption=True,
     )
@@ -451,6 +474,90 @@ with calendar_column:
         if cells[4].button("Edit" if can_edit else "View", key=f"event_plan_edit_{row['planned_event_id']}"):
             to_open = ("planned", str(row["planned_event_id"]))
 
+def _instance(rec, wk: str) -> None:
+    """One dated suggestion: its own inputs and buttons (inside its kind's expander)."""
+    st.caption(f"**{rec.event_date:%a %b} {rec.event_date.day}**"
+               + (f" · {rec.start_time}" if rec.start_time else "") + (f" · {rec.location}" if rec.location else ""))
+    shell.say(escape(rec.reason), caption=True)
+    a, b, c = st.columns(3)
+    a.number_input("People", min_value=0, max_value=5000, step=5, value=int(rec.expected_attendance or 0),
+                   key=f"event_plan_people_{wk}", on_change=_set_edit,
+                   args=(rec.key, "attendance", f"event_plan_people_{wk}"), disabled=not can_edit)
+    b.number_input("$ per person", min_value=0.0, max_value=1000.0, step=0.5, format="%.2f",
+                   value=float(rec.per_head_cost), key=f"event_plan_head_{wk}", on_change=_set_edit,
+                   args=(rec.key, "per_head", f"event_plan_head_{wk}"), disabled=not can_edit)
+    c.number_input("Fixed $", min_value=0.0, max_value=50_000.0, step=5.0, format="%.2f",
+                   value=float(rec.fixed_cost), key=f"event_plan_fixed_{wk}", on_change=_set_edit,
+                   args=(rec.key, "fixed", f"event_plan_fixed_{wk}"), disabled=not can_edit)
+    shell.say(f"**About {format_currency(rec.estimated_cost)}**", caption=True)
+    add, skip = st.columns(2)
+    if add.button("Add to plan", key=f"event_plan_pick_{wk}", disabled=not can_edit, width="stretch"):
+        if _pick(rec):
+            st.toast(f"Added {rec.title} to your plan.")
+            st.rerun()
+    if skip.button("Dismiss", key=f"event_plan_skip_{wk}", disabled=not can_edit, width="stretch"):
+        if _save_settings(dismissed | {rec.key}):
+            st.toast(f"Dismissed {rec.title}. Restore it any time.")
+            st.rerun()
+
+
+def _basis(group: list) -> tuple[str, bool]:
+    """(sentence about where the cost came from, whether there is no spending data to go on)."""
+    profile = next((r.profile for r in group if r.profile is not None), None)
+    if profile is None:
+        return "", False
+    if profile.cost_basis == "no spending data" or not profile.costed_events:
+        return "no spending data yet — set a cost", True
+    n = profile.costed_events
+    return f"from {n} costed event{'s' if n != 1 else ''}", False
+
+
+def _kind_card(kind: str, group: list, tag: str) -> None:
+    """One card per kind: dates as chips, the lot's cost, and the per-date editing inside an expander."""
+    group = sorted(group, key=lambda r: r.event_date)
+    basis, no_data = _basis(group)
+    total = sum(r.estimated_cost for r in group)
+    t = theme.tokens()
+    chips = "".join(
+        f'<span style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:9px;'
+        f'background:{t.SUBTLE};color:{t.INK_SOFT};font-size:.72rem">{r.event_date:%b} {r.event_date.day}</span>'
+        for r in group)
+    ok = all(r.within_budget for r in group)
+    with st.container(border=True):
+        shell.html(
+            f'<div style="display:flex;justify-content:space-between;gap:8px"><b>{escape(kind)}'
+            f'{f" · {len(group)} this semester" if len(group) > 1 else ""}</b>'
+            f'{shell.pill("fits" if ok else "over budget", "on track" if ok else "over")}</div>'
+            f'<div>{chips}</div>')
+        shell.say(f"About {format_currency(total)}" + (" in all" if len(group) > 1 else "")
+                  + (f" · {basis}" if basis else ""), caption=True)
+        if can_edit and len(group) > 1:
+            go, skip = st.columns(2)
+            if go.button(f"Add all {len(group)}", key=f"event_plan_group_{tag}_{_wk(kind)}", width="stretch"):
+                added = sum(1 for r in group if _pick(r))
+                if added:
+                    st.toast(f"Added {added} {kind} events to your plan.")
+                    st.rerun()
+            if skip.button("Dismiss all", key=f"event_plan_groupskip_{tag}_{_wk(kind)}", width="stretch"):
+                if _save_settings(dismissed | {r.key for r in group}):
+                    st.rerun()
+        # Streamlit can't nest expanders, and the over-budget cards already sit in one.
+        holder = (st.container() if tag == "over" else
+                  st.expander("Dates, people and costs" if not no_data else "Set a cost", expanded=no_data and len(group) == 1))
+        with holder:
+            for rec in group:
+                _instance(rec, _wk(rec.key))
+
+
+def _by_kind(rows: list) -> list[tuple[str, list]]:
+    groups: dict[str, list] = {}
+    for rec in rows:
+        groups.setdefault(rec.kind or rec.title, []).append(rec)
+    return sorted(groups.items(), key=lambda kv: (-max(r.priority for r in kv[1]), kv[0]))
+
+
+ADD_ALL = "event_plan_add_all_confirm"
+
 with suggestion_column:
     st.markdown(f"#### Suggestions · {len(recs)}")
     if not profiles:
@@ -460,54 +567,45 @@ with suggestion_column:
     elif not recs:
         shell.say("Every suggestion for this semester is planned or dismissed.", caption=True)
     else:
-        shell.say("From what this committee held before. Change the people or the costs and the budget above follows.",
-                  caption=True)
+        shell.say("From what this committee held before, most important first. Open a card to change people or costs; "
+                  "the budget above follows.", caption=True)
+    st.toggle("Show one-off ideas", key=f"event_plan_one_offs_{committee_id}",
+              help="Things the committee did only once. Off by default.")
     fitting = [r for r in recs if r.within_budget]
+    over = [r for r in recs if not r.within_budget]
+    fit_total = sum(r.estimated_cost for r in fitting)
     all_left, restore_right = st.columns(2)
-    if all_left.button(f"Add all that fit ({len(fitting)})", key="event_plan_add_all", type="primary",
-                       disabled=not can_edit or not fitting, width="stretch"):
-        added = sum(1 for r in fitting if _pick(r))
-        if added:
-            st.toast(f"Added {added} event{'s' if added != 1 else ''} to your plan.")
-            st.rerun()
+    if all_left.button(f"Add all that fit ({len(fitting)} · {format_currency(fit_total)})", key="event_plan_add_all",
+                       type="primary", disabled=not can_edit or not fitting, width="stretch"):
+        st.session_state[ADD_ALL] = True
     if restore_right.button(f"Restore dismissed ({len(dismissed)})", key="event_plan_restore",
                             disabled=not can_edit or not dismissed, width="stretch"):
         if _save_settings(set()):
             st.rerun()
+    if st.session_state.get(ADD_ALL):
+        if not fitting:
+            st.session_state[ADD_ALL] = False
+        else:
+            shell.notify("warning", f"Add {len(fitting)} event{'s' if len(fitting) != 1 else ''}, "
+                                    f"about {format_currency(fit_total)}, to your plan?")
+            yes, no = st.columns(2)
+            if yes.button("Yes, add them", key="event_plan_add_all_yes", type="primary", width="stretch"):
+                added = sum(1 for r in fitting if _pick(r))
+                st.session_state[ADD_ALL] = False
+                if added:
+                    st.toast(f"Added {added} event{'s' if added != 1 else ''} to your plan.")
+                st.rerun()
+            if no.button("Not now", key="event_plan_add_all_no", width="stretch"):
+                st.session_state[ADD_ALL] = False
+                st.rerun()
 
     with st.container(height=760, border=False):
-        for rec in recs:
-            wk = _wk(rec.key)
-            with st.container(border=True):
-                level = "High" if rec.confidence >= 0.7 else "Medium" if rec.confidence >= 0.4 else "Low"
-                shell.html(
-                    f'<div style="display:flex;justify-content:space-between;gap:8px"><b>{escape(rec.title)}</b>'
-                    f'{shell.pill("fits" if rec.within_budget else "over budget", "on track" if rec.within_budget else "over")}</div>'
-                )
-                st.caption(f"{rec.event_date:%a %b} {rec.event_date.day}"
-                           + (f" · {rec.start_time}" if rec.start_time else "")
-                           + (f" · {rec.location}" if rec.location else ""))
-                shell.say(escape(rec.reason), caption=True)
-                a, b, c = st.columns(3)
-                a.number_input("People", min_value=0, max_value=5000, step=5, value=int(rec.expected_attendance or 0),
-                               key=f"event_plan_people_{wk}", on_change=_set_edit,
-                               args=(rec.key, "attendance", f"event_plan_people_{wk}"), disabled=not can_edit)
-                b.number_input("$ per person", min_value=0.0, max_value=1000.0, step=0.5, format="%.2f",
-                               value=float(rec.per_head_cost), key=f"event_plan_head_{wk}", on_change=_set_edit,
-                               args=(rec.key, "per_head", f"event_plan_head_{wk}"), disabled=not can_edit)
-                c.number_input("Fixed $", min_value=0.0, max_value=50_000.0, step=5.0, format="%.2f",
-                               value=float(rec.fixed_cost), key=f"event_plan_fixed_{wk}", on_change=_set_edit,
-                               args=(rec.key, "fixed", f"event_plan_fixed_{wk}"), disabled=not can_edit)
-                shell.say(f"**About {format_currency(rec.estimated_cost)}** · confidence: {level.lower()}", caption=True)
-                add, skip = st.columns(2)
-                if add.button("Add to plan", key=f"event_plan_pick_{wk}", disabled=not can_edit, width="stretch"):
-                    if _pick(rec):
-                        st.toast(f"Added {rec.title} to your plan.")
-                        st.rerun()
-                if skip.button("Dismiss", key=f"event_plan_skip_{wk}", disabled=not can_edit, width="stretch"):
-                    if _save_settings(dismissed | {rec.key}):
-                        st.toast(f"Dismissed {rec.title}. Restore it any time.")
-                        st.rerun()
+        for kind, group in _by_kind(fitting):
+            _kind_card(kind, group, "fit")
+        if over:
+            with st.expander(f"Over the budget ({len(over)})"):
+                for kind, group in _by_kind(over):
+                    _kind_card(kind, group, "over")
 
 # --- The editor dialog -----------------------------------------------------------------
 

@@ -50,9 +50,9 @@ def test_each_state_gets_its_own_class_and_only_suggestions_get_a_plus():
 def test_ghosts_are_drawn_dashed_and_see_through_but_planned_chips_are_solid():
     css = cal.css()
     ghost = re.search(r"\.pc-chip\.is-suggested[^{]*\{([^}]*)\}", css).group(1)
-    assert "dashed" in ghost and "opacity:.62" in ghost
+    assert "dashed" in ghost and "opacity:.72" in ghost and "var(--c)" not in ghost
     over = re.search(r"^\.pc-chip\.is-suggested_over_budget \{([^}]*)\}", css, re.M).group(1)
-    assert float(re.search(r"opacity:([.\d]+)", over).group(1)) < 0.62, "over budget is greyer than a plain ghost"
+    assert float(re.search(r"opacity:([.\d]+)", over).group(1)) < 0.72, "over budget is greyer than a plain ghost"
     planned = re.search(r"\.pc-chip\.is-planned \{([^}]*)\}", css).group(1)
     assert "dashed" not in planned and "opacity" not in planned
 
@@ -148,3 +148,19 @@ def _stepping_app():
 
     c.plan_calendar(d(2027, 1, 1), [c.CalendarItem("p:1", d(2027, 1, 12), "GBM")], key="cal",
                     min_month=d(2027, 1, 5), max_month=d(2027, 5, 5), today=d(2030, 2, 10))
+
+
+def test_ghosts_are_grey_whatever_the_committee_colour_and_only_planned_chips_keep_it():
+    markup = cal.build_markup(MONTH, [_item("p:1", cal.PLANNED), _item("s:a", cal.SUGGESTED), _item("s:b", cal.SUGGESTED_OVER)],
+                              today=TODAY)
+    muted = theme.tokens().INK_MUTE
+    assert "--c:#D6400E" in _chip(markup, "p:1")
+    for ghost in ("s:a", "s:b"):
+        assert f"--c:{muted}" in _chip(markup, ghost) and "#D6400E" not in _chip(markup, ghost)
+
+
+def test_the_legend_names_all_four_chip_styles_in_the_current_theme(monkeypatch):
+    legend = cal.legend_markup()
+    assert all(word in legend for word in ("Planned", "Suggested", "Over budget", "Club calendar"))
+    monkeypatch.setattr(theme, "is_dark", lambda: True)
+    assert theme.DARK.INK_SOFT in cal.legend_markup() and theme.LIGHT.INK_SOFT not in cal.legend_markup()

@@ -251,3 +251,27 @@ def test_the_stylesheet_follows_the_dark_theme(monkeypatch):
     monkeypatch.setattr(theme, "is_dark", lambda: True)
     dark = charge_map.css()
     assert theme.LIGHT.CARD in light and theme.DARK.CARD in dark and theme.LIGHT.CARD not in dark
+
+
+def test_suggestions_skip_calendar_notes_and_other_committees():
+    events = _events([
+        (1, "2026-09-10", "VP Apps Close", MEMBERSHIP, None, None),
+        (2, "2026-09-10", "Zzconsulting Meeting", CONSULTING, None, None),
+        (3, "2026-09-12", "Zzmembership Supper", MEMBERSHIP, None, None),
+    ])
+    tx = _tx([(40, "2026-09-10", -960.0, "PURCHASE AUTHORIZED ON 09/10 ZZCONSULTING MEETING SUPPLY", MEMBERSHIP, None)])
+    model = cl.build(tx, events, _links([]), date(2026, 9, 1), date(2026, 9, 30), scope_ids={MEMBERSHIP}, money_ids={MEMBERSHIP})
+    assert 1 not in model.events, "an unlinked calendar note is not an event"
+    assert model.charges[40].event_id in (None, 3)
+    treasurer = cl.build(tx, events, _links([]), date(2026, 9, 1), date(2026, 9, 30))
+    assert treasurer.charges[40].event_id != 1 and 1 not in treasurer.events
+
+
+def test_a_linked_calendar_note_stays_and_likely_links_are_tagged():
+    events = _events([(1, "2026-09-10", "VP Apps Close", MEMBERSHIP, None, None)])
+    tx = _tx([(41, "2026-09-10", -5.0, "PURCHASE AUTHORIZED ON 09/10 SHOP", MEMBERSHIP, None)])
+    links = _links([(41, 1, "inferred", 0.4, "Likely: same week.")])
+    model = cl.build(tx, events, links, date(2026, 9, 1), date(2026, 9, 30))
+    assert 1 in model.events and model.charges[41].likely and model.charges[41].reason == "same week."
+    html = charge_map.markup(model)
+    assert "Likely 40%" in html and 'data-weak="1"' in html and 'data-conf="0.40"' in html and "Wed Sep 10" in html
