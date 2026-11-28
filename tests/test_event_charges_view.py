@@ -34,6 +34,8 @@ def charges_db(seeded_db, use_db):
     path = use_db(seeded_db)
     with sqlite3.connect(path) as db:
         term = db.execute("SELECT TermID FROM terms ORDER BY start_date LIMIT 1").fetchone()[0]
+        # The seed's own transactions are moved out of the month under test.
+        db.execute("UPDATE transactions SET transaction_date = '2020-01-01'")
         db.execute("DELETE FROM transaction_flags")
         db.execute("DELETE FROM event_links")
         db.execute("DELETE FROM events")

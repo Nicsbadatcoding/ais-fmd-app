@@ -51,7 +51,7 @@ def test_ghosts_are_drawn_dashed_and_see_through_but_planned_chips_are_solid():
     css = cal.css()
     ghost = re.search(r"\.pc-chip\.is-suggested[^{]*\{([^}]*)\}", css).group(1)
     assert "dashed" in ghost and "opacity:.62" in ghost
-    over = re.search(r"\.pc-chip\.is-suggested_over_budget \{([^}]*)\}", css).group(1)
+    over = re.search(r"^\.pc-chip\.is-suggested_over_budget \{([^}]*)\}", css, re.M).group(1)
     assert float(re.search(r"opacity:([.\d]+)", over).group(1)) < 0.62, "over budget is greyer than a plain ghost"
     planned = re.search(r"\.pc-chip\.is-planned \{([^}]*)\}", css).group(1)
     assert "dashed" not in planned and "opacity" not in planned
@@ -67,7 +67,8 @@ def test_planned_and_suggested_chips_drag_but_club_chips_do_not():
 
 def test_a_read_only_calendar_has_nothing_to_drag_or_pick():
     markup = cal.build_markup(MONTH, [_item("p:1", cal.PLANNED), _item("s:a", cal.SUGGESTED)], editable=False, today=TODAY)
-    assert "draggable" not in markup and "pc-pick" not in markup.replace(".pc-pick", "") and "pc-editable" not in markup
+    body = markup[markup.index("</style>"):]
+    assert "draggable" not in body and "pc-pick" not in body and "pc-editable" not in body
 
 
 def test_titles_meta_and_ids_are_escaped():
@@ -93,7 +94,8 @@ def test_chips_sit_on_their_day_in_order_and_the_phone_list_repeats_them():
 def test_today_and_days_outside_the_month_are_marked():
     markup = cal.build_markup(MONTH, [], today=TODAY)
     assert 'class="pc-day today" data-date="2027-02-10"' in markup
-    assert re.search(r'class="pc-day out" data-date="2027-01-31"', markup)
+    april = cal.build_markup(date(2027, 4, 1), [], today=TODAY)   # April 1st is a Thursday
+    assert 'class="pc-day out" data-date="2027-03-31"' in april
     assert "Nothing on this month." in markup
 
 
@@ -130,9 +132,8 @@ def test_month_stepping_stays_inside_the_semester():
     app = AppTest.from_function(_stepping_app, default_timeout=30).run()
     assert not app.exception
     assert app.session_state["cal_month"] == date(2027, 1, 1)
-    app.button(key="cal_prev").click().run()
-    assert app.session_state["cal_month"] == date(2027, 1, 1), "can't go before the first month"
-    for expected in (date(2027, 2, 1), date(2027, 3, 1), date(2027, 4, 1), date(2027, 5, 1), date(2027, 5, 1)):
+    assert app.button(key="cal_prev").disabled, "can't go before the first month"
+    for expected in (date(2027, 2, 1), date(2027, 3, 1), date(2027, 4, 1), date(2027, 5, 1)):
         app.button(key="cal_next").click().run()
         assert app.session_state["cal_month"] == expected
     assert app.button(key="cal_next").disabled and low < high
