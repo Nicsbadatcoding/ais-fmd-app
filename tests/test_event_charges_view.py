@@ -257,3 +257,23 @@ def test_the_events_panel_shows_inferred_links_apart_and_confirms_them(charges_d
     app.session_state["events_open"] = _event(charges_db, "m-1")
     app.run()
     assert _link(charges_db, "a") == ("m-1", "confirmed")
+
+
+def test_the_charge_opens_in_a_dialog_and_stays_shut_after_dismissal(charges_db):
+    a = _ids(charges_db)["a"]
+    app = run_as(auth.Role.OFFICER, MEMBERSHIP)
+    assert button(app, f"charges_confirm_{a}") is None, "nothing selected, no dialog"
+    app.session_state["charges_pick"] = f"select:{a}"
+    app.run()
+    assert button(app, f"charges_confirm_{a}") is not None
+    assert "Inferred by the rules" in everything(app)
+    # Dismissed (what the dialog's on_dismiss records): the map stays, the dialog doesn't reopen.
+    app.session_state["charges_panel_closed"] = a
+    app.run()
+    assert button(app, f"charges_confirm_{a}") is None
+    # Clicking the event card for the selected charge reopens it with that event pre-picked.
+    m2 = _event(charges_db, "m-2")
+    app.session_state["charges_pick"] = f"event:{m2}"
+    app.run()
+    assert button(app, f"charges_confirm_{a}") is not None
+    assert app.selectbox(key=f"charges_link_{a}").value == m2

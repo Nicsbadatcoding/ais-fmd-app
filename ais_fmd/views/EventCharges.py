@@ -29,6 +29,7 @@ from html import escape
 
 import pandas as pd
 import streamlit as st
+from streamlit.errors import StreamlitAPIException
 
 from ais_fmd import auth
 from ais_fmd.config import categories, vp_committees
@@ -187,6 +188,14 @@ def _link_choices(charge: cl.ChargeItem) -> list[int]:
     return ids
 
 
+def _rerun_dialog() -> None:
+    """Redraw just the open dialog (a full rerun outside one, e.g. in a test)."""
+    try:
+        st.rerun(scope="fragment")
+    except StreamlitAPIException:
+        st.rerun()
+
+
 def _changed(message: str) -> None:
     st.toast(message)
     st.session_state[CLOSED_KEY] = st.session_state.get(SELECTED_KEY)   # the dialog stays shut after an action
@@ -243,7 +252,7 @@ def _dispute_step(charge: cl.ChargeItem) -> None:
         _changed("Disputed. The treasurer will see it with your reason.")
     if back.button("Back", key=f"charges_dispute_back_{charge.id}"):
         st.session_state.pop(DISPUTE_KEY, None)
-        st.rerun(scope="fragment")
+        _rerun_dialog()
 
 
 # --- The map ---------------------------------------------------------------------
@@ -350,7 +359,7 @@ def _panel(charge_id: int) -> None:
         if charge.state in (cl.INFERRED, cl.CONFIRMED) and scoped and buttons[1].button(
                 "Dispute…", key=f"charges_dispute_open_{charge.id}", icon=":material/flag:"):
             st.session_state[DISPUTE_KEY] = charge.id
-            st.rerun(scope="fragment")
+            _rerun_dialog()
         if charge.state in (cl.INFERRED, cl.CONFIRMED) and is_treasurer and buttons[1].button(
                 "Unlink", key=f"charges_unlink_{charge.id}", icon=":material/link_off:"):
             result = repo.unlink_transaction_from_event(charge.id, identity.email)
