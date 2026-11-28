@@ -42,6 +42,7 @@ def css() -> str:
   display:flex; flex-direction:column; gap:4px; overflow:hidden; }}
 .ais-cal-day.empty {{ background:transparent; box-shadow:none; border:1px solid {t.GRID}; min-height:72px; }}
 .ais-cal-day.we {{ background:{t.SUBTLE}; }}
+.ais-cal-day.we .ais-cal-ev:not(.note):not(.planned) {{ background:{t.CARD}; }}
 .ais-cal-day.we.empty {{ background:{t.SUBTLE}; border-color:transparent; opacity:.7; }}
 .ais-cal-day.out {{ background:transparent; box-shadow:none; border:1px dashed {t.GRID}; min-height:72px; opacity:.45; }}
 .ais-cal-day.today {{ outline:2px solid {t.ACCENT}; }}

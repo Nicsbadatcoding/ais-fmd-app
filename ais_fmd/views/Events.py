@@ -452,7 +452,7 @@ def _month_grid(year: int, month: int, rows: pd.DataFrame) -> str:
         is_note = (not meta and not (isinstance(event.location, str) and event.location.strip()) and NOTE_WORDS.search(str(event.title)) is not None)
         chips.setdefault(event.day, []).append(calendar_grid.Chip(
             title=str(event.title), meta_html=" · ".join(meta), color=_color(event.committee_id),
-            tip=f"{event.title} · {event.location or ''} · {owner}", pick=str(int(event.event_id)),
+            tip=" · ".join(x for x in (str(event.title), event.location if isinstance(event.location, str) else "", owner) if x), pick=str(int(event.event_id)),
             note=is_note,
         ))
     return calendar_grid.month_grid(year, month, chips, today=TODAY)

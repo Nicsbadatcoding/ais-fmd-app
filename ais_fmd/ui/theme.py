@@ -206,17 +206,30 @@ def tokens() -> Tokens:
     return DARK if is_dark() else LIGHT
 
 
+def _rgba(hex_color: str, alpha: float) -> str:
+    value = hex_color.lstrip("#")
+    r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
 def build_template(palette: "Tokens | Palette | None" = None) -> go.layout.Template:
     """The Pebble Plotly template for `palette` (default: this session's tokens)."""
     t = palette if isinstance(palette, Tokens) else tokens()
+    # One convention for every chart: 13px ticks in INK_SOFT (INK_MUTE at 12px
+    # was hard to read), hairline grids at 60% so the data leads, the legend
+    # top-left above the plot, and the same hover card. Horizontal x labels:
+    # rotated ones collided; charts with long labels wrap them instead.
+    grid = _rgba(t.GRID, 0.6)
     axis = dict(
-        gridcolor=t.GRID,
+        gridcolor=grid,
+        gridwidth=1,
         zerolinecolor=t.GRID,
         linecolor=t.GRID,
         showline=False,
-        tickfont=dict(color=t.INK_MUTE, size=12),
-        title=dict(font=dict(color=t.INK_MUTE, size=12)),
+        tickfont=dict(color=t.INK_SOFT, size=13),
+        title=dict(font=dict(color=t.INK_SOFT, size=13)),
         automargin=True,
+        tickangle=0,
     )
     return go.layout.Template(
         layout=go.Layout(
@@ -233,13 +246,15 @@ def build_template(palette: "Tokens | Palette | None" = None) -> go.layout.Templ
                 y=1.02,
                 xanchor="left",
                 x=0,
-                font=dict(color=t.INK_SOFT, size=12),
+                font=dict(color=t.INK_SOFT, size=13),
                 bgcolor="rgba(0,0,0,0)",
+                itemsizing="constant",
             ),
             hoverlabel=dict(
                 bgcolor=t.CARD,
-                bordercolor=t.GRID,
-                font=dict(family=FONT, size=12, color=t.INK),
+                bordercolor=t.LINE_EDGE,
+                font=dict(family=FONT, size=13, color=t.INK),
+                namelength=-1,
             ),
             barcornerradius=8,
             bargap=0.35,
@@ -360,19 +375,32 @@ def app_css(palette: "Tokens | Palette | None" = None) -> str:
   .ais-profile-who b {{ color: {t.INK}; font-weight: 600; }}
   .ais-profile-who span {{ color: {t.INK_SOFT}; font-size: .85rem; }}
 
-  /* Sandbox banner: a quiet pill, still impossible to miss. */
-  .ais-banner {{
-    display: inline-flex; align-items: center; gap: .5rem;
-    background: {t.ACCENT_TINT}; color: {t.ACCENT_DIM};
-    padding: .35rem .9rem; border-radius: 999px;
-    font-size: .82rem; margin-bottom: .9rem;
+  /* Sandbox banner: one slim, quiet line, still impossible to miss. The three
+     zero-height helpers rendered ahead of it (this stylesheet, the appearance
+     iframe, the profile menu's wrapper) each cost a 16px flex gap, which left
+     a ~75px empty band under the nav; they are taken out of the flow instead. */
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > .st-key-ais_appearance_frame,
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"]:has(> .st-key-ais-profile),
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] >
+    [data-testid="stElementContainer"]:has(> [data-testid="stMarkdown"] [data-testid="stMarkdownContainer"] > style:only-child) {{
+    position: absolute; width: 0; height: 0; margin: 0; overflow: hidden; pointer-events: none;
   }}
-  .ais-banner b {{ color: {t.ACCENT_DIM}; letter-spacing: .04em; font-weight: 600; }}
+  .ais-banner {{
+    display: flex; align-items: center; gap: .5rem; width: fit-content; max-width: 100%;
+    background: {t.ACCENT_TINT}; color: {t.ACCENT_DIM};
+    padding: .2rem .75rem; border-radius: 999px;
+    font-size: .76rem; line-height: 1.4; margin-bottom: .25rem;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }}
+  .ais-banner b {{ color: {t.ACCENT_DIM}; letter-spacing: .06em; font-weight: 600; font-size: .7rem; }}
+  .ais-banner-text {{ overflow: hidden; text-overflow: ellipsis; }}
   .ais-banner-prod {{ background: {t.INK}; color: {t.ON_INK}; }}
   .ais-banner-prod b {{ color: {t.ON_INK}; }}
 
   /* Page header */
-  .ais-head {{ margin-bottom: .2rem; animation: ais-rise .56s {EASE} both; }}
+  /* Title, subtitle and (inside a hub) the view switcher share one rhythm: the
+     subtitle wraps at a readable measure and always leaves room before the pills. */
+  .ais-head {{ margin-bottom: .2rem; padding-bottom: .55rem; animation: ais-rise .56s {EASE} both; }}
   .ais-head h1 {{
     font-size: 2.5rem; font-weight: 600; letter-spacing: -.035em; line-height: 1.05;
     margin: 0 0 .35rem; padding: 0; color: {t.INK};
@@ -391,7 +419,7 @@ def app_css(palette: "Tokens | Palette | None" = None) -> str:
     margin: 0 0 .3rem; padding: 0; color: {t.INK};
   }}
   .ais-section p {{ color: {t.INK_SOFT}; font-size: .95rem; margin: 0; }}
-  .ais-head p {{ color: {t.INK_SOFT}; font-size: 1rem; margin: 0; max-width: 70ch; }}
+  .ais-head p {{ color: {t.INK_SOFT}; font-size: 1rem; line-height: 1.5; margin: 0; max-width: 70ch; text-wrap: pretty; }}
   .ais-rule {{ height: 0; background: none; margin: 1.2rem 0; border: 0; }}
 
   /* Cards */
@@ -519,10 +547,18 @@ def app_css(palette: "Tokens | Palette | None" = None) -> str:
     background: {t.INK} !important; border-color: {t.INK} !important; color: {t.ON_INK};
   }}
   [data-testid="stButtonGroup"] button[role="radio"][aria-checked="true"] * {{ color: {t.ON_INK} !important; }}
-  .stTabs [data-baseweb="tab-list"] {{ gap: 2px; background: {t.SUBTLE}; padding: 4px; border-radius: 999px; width: fit-content; }}
-  .stTabs [data-baseweb="tab"] {{ border-radius: 999px; padding: 6px 16px; height: auto; }}
-  .stTabs [aria-selected="true"] {{ background: {t.CARD}; box-shadow: 0 1px 3px rgba(0,0,0,.18); }}
+  /* st.tabs match the hub switcher: same 32px pill, 14px label, ink when active. */
+  .stTabs [data-baseweb="tab-list"] {{ gap: 4px; background: transparent; padding: 0; width: fit-content; border: 0; }}
+  .stTabs [data-baseweb="tab"] {{
+    border-radius: 999px; padding: 4px 16px; height: 32px; font-size: 14px; font-weight: 400;
+    background: transparent; transition: background .2s;
+  }}
+  .stTabs [data-baseweb="tab"] p {{ font-size: 14px; font-weight: 400; color: {t.INK}; }}
+  .stTabs [data-baseweb="tab"]:hover {{ background: {t.SUBTLE}; }}
+  .stTabs [aria-selected="true"], .stTabs [aria-selected="true"]:hover {{ background: {t.INK}; }}
+  .stTabs [aria-selected="true"] p, .stTabs [aria-selected="true"] * {{ color: {t.ON_INK} !important; }}
   .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {{ display: none; }}
+  .stTabs [data-baseweb="tab-panel"] {{ padding-top: 1rem; }}
 
   /* Status-toned KPI tiles (My Committee): the value and a wash take the
      status colour, so on track / approaching / over read at a glance. */
@@ -595,8 +631,48 @@ def app_css(palette: "Tokens | Palette | None" = None) -> str:
   .ais-pace-row .ais-meter-mark {{ top: -5px; bottom: -5px; border-left-width: 2px; border-left-style: dashed; }}
   .ais-pace-row small {{ display: block; margin-top: 5px; font-size: 12.5px; color: {t.INK_MUTE}; }}
 
-  /* Tables, expanders */
-  [data-testid="stDataFrame"] {{ border-radius: 16px; overflow: hidden; }}
+  /* Tables, expanders. The grid itself is a canvas: its header, border and text
+     colours come from .streamlit/config.toml (dataframe*), what CSS can do is the
+     frame around it. Row hover and cell padding are not reachable. */
+  [data-testid="stDataFrame"] {{
+    border-radius: 16px; overflow: hidden; box-shadow: inset 0 0 0 1px {t.GRID};
+  }}
+  [data-testid="stDataFrame"] > div {{ border-radius: 16px; }}
+  [data-testid="stTable"] table {{ font-variant-numeric: tabular-nums; }}
+  [data-testid="stTable"] th {{
+    background: {t.SUBTLE}; color: {t.INK_SOFT}; font-weight: 600; font-size: 13px;
+  }}
+  [data-testid="stTable"] td {{ border-color: {t.GRID}; }}
+
+  /* A rerun takes seconds here, so the stale view stays readable: Streamlit's
+     own fade (about a third opacity) made most of the app look greyed out. A thin
+     accent line at the top says "working". */
+  [data-stale="true"], [data-testid="stElementContainer"][data-stale="true"] {{
+    opacity: .72 !important; filter: none !important; transition: opacity .25s ease !important;
+  }}
+  @keyframes ais-progress {{ from {{ background-position: -40% 0; }} to {{ background-position: 140% 0; }} }}
+  .stApp[data-test-script-state="running"]::before {{
+    content: ""; position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 1000000;
+    background: linear-gradient(90deg, transparent, {t.ACCENT} 50%, transparent) no-repeat;
+    background-size: 40% 100%; animation: ais-progress 1.2s linear infinite; pointer-events: none;
+  }}
+
+  /* Inputs: one height, one radius, one label rhythm; one focus ring everywhere. */
+  [data-testid="stWidgetLabel"] {{ margin-bottom: .25rem; min-height: 0; }}
+  [data-testid="stWidgetLabel"] p {{ font-size: 13.5px; font-weight: 500; color: {t.INK_SOFT}; }}
+  [data-testid="stNumberInput"] [data-baseweb="input"], [data-testid="stTextInput"] [data-baseweb="input"],
+  [data-testid="stSelectbox"] [data-baseweb="select"] > div, [data-testid="stMultiSelect"] [data-baseweb="select"] > div,
+  [data-testid="stDateInput"] [data-baseweb="input"] {{ min-height: 40px; border-radius: 999px; }}
+  [data-testid="stNumberInput"] [data-baseweb="input"], [data-testid="stTextInput"] [data-baseweb="input"],
+  [data-testid="stDateInput"] [data-baseweb="input"] {{ transition: box-shadow .15s ease; }}
+  [data-baseweb="input"]:focus-within, [data-baseweb="select"]:focus-within > div {{
+    box-shadow: 0 0 0 2px {t.ACCENT} !important;
+  }}
+  .stApp :is(button, a, [role="tab"], [role="radio"], summary):focus-visible {{
+    outline: 2px solid {t.ACCENT}; outline-offset: 2px;
+  }}
+  [data-testid="stSlider"] [role="slider"]:focus-visible {{ box-shadow: 0 0 0 3px {t.ACCENT_TINT}, 0 0 0 5px {t.ACCENT}; outline: 0; }}
+  .stApp button:hover {{ border-color: {t.LINE_EDGE}; }}
   [data-testid="stExpander"] details {{ border: 0; background: {t.SUBTLE}; border-radius: 18px; }}
 
   /* Empty / error states */
@@ -613,6 +689,7 @@ def app_css(palette: "Tokens | Palette | None" = None) -> str:
 
   @media (prefers-reduced-motion: reduce) {{
     .stApp *, .stApp *::before, .stApp *::after {{ animation: none !important; transition: none !important; }}
+    .stApp[data-test-script-state="running"]::before {{ background: {t.ACCENT}; background-size: 100% 100%; opacity: .6; }}
   }}
 </style>
 """

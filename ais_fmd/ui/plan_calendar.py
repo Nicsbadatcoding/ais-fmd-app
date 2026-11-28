@@ -168,6 +168,7 @@ def css() -> str:
   display:flex; flex-direction:column; gap:4px; overflow:hidden; transition:background .12s ease; }}
 .pc-day.empty {{ background:transparent; box-shadow:none; border:1px solid {t.GRID}; min-height:72px; }}
 .pc-day.we {{ background:{t.SUBTLE}; }}
+.pc-day.we .pc-chip.is-club {{ background:{t.CARD}; }}
 .pc-day.we.empty {{ border-color:transparent; opacity:.8; }}
 .pc-day.out {{ background:transparent; box-shadow:none; border:1px dashed {t.GRID}; min-height:72px; opacity:.45; }}
 .pc-day.empty .pc-num {{ color:{t.INK_MUTE}; font-weight:500; }}

@@ -65,11 +65,20 @@ def bootstrap(page_title: str = "UF AIS Financial Management") -> None:
 
 def environment_banner() -> None:
     """Impossible to mistake the sandbox for the real system."""
+    from html import escape
+
     sandbox = settings.is_sandbox()
     label = "SANDBOX" if sandbox else "PRODUCTION"
     css_class = "ais-banner" if sandbox else "ais-banner ais-banner-prod"
+    # banner_text() opens with the label itself; drawing both read "SANDBOX — SANDBOX —".
+    text = settings.banner_text()
+    for prefix in (f"{label} — ", f"{label} - ", label):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
     st.markdown(
-        f'<div class="{css_class}"><b>{label}</b> — {settings.banner_text()}</div>',
+        f'<div class="{css_class}" title="{escape(text, quote=True)}"><b>{label}</b>'
+        f'<span class="ais-banner-text">{escape(text)}</span></div>',
         unsafe_allow_html=True,
     )
 

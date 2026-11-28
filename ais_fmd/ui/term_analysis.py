@@ -52,11 +52,11 @@ def _readout_column(figure, t) -> None:
     for name, text in zip(bars.y, bars.text):
         figure.add_annotation(
             x=1, xref="paper", y=name, yref="y", text=text, showarrow=False,
-            xanchor="left", xshift=10, font=dict(color=t.INK_SOFT, size=13),
+            xanchor="left", xshift=8, font=dict(color=t.INK_SOFT, size=12),
         )
     bars.update(text=None)
-    figure.update_layout(margin=dict(l=8, r=190, t=28, b=8))
-    figure.update_yaxes(tickfont=dict(color=t.INK, size=14))
+    figure.update_layout(margin=dict(l=8, r=165, t=28, b=8))
+    figure.update_yaxes(tickfont=dict(color=t.INK, size=13))
     figure.update_xaxes(tickfont=dict(color=t.INK_SOFT, size=12))
 
 
