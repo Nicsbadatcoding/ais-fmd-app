@@ -248,7 +248,6 @@ def build_template(palette: "Tokens | Palette | None" = None) -> go.layout.Templ
                 x=0,
                 font=dict(color=t.INK_SOFT, size=13),
                 bgcolor="rgba(0,0,0,0)",
-                itemsizing="constant",
             ),
             hoverlabel=dict(
                 bgcolor=t.CARD,

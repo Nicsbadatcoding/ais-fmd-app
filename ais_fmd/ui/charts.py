@@ -67,7 +67,8 @@ def _day_axis(start: pd.Timestamp, length: int) -> dict:
 
 def _money_axis(**extra) -> dict:
     """A currency axis. `extra` overrides the defaults (e.g. nticks=3)."""
-    return {**dict(tickprefix="$", separatethousands=True, title=None, fixedrange=True, nticks=5), **extra}
+    return {**dict(tickprefix="$", separatethousands=True, title=None, fixedrange=True, nticks=5,
+                   ticklabelposition="outside top"), **extra}
 
 
 def empty_figure(message: str) -> go.Figure:
@@ -131,13 +132,12 @@ def cash_runway(runway, clock, *, reserve: float) -> go.Figure:
         )
     figure.add_hline(
         y=reserve, line=dict(color=t.ACCENT, width=1.5, dash="dot"), opacity=0.7,
-        annotation_text=f"Reserve {_short_money(reserve)}", annotation_position="bottom right",
+        annotation_text=f"Reserve {_short_money(reserve)}", annotation_position="top right",
         annotation_font=dict(color=t.ACCENT_DIM, size=12),
     )
     figure.update_layout(
         height=300, margin=dict(l=8, r=70, t=28, b=8),
         xaxis=_day_axis(clock.start, clock.length), yaxis=_money_axis(rangemode="tozero"),
-        legend=dict(x=1, xanchor="right", y=1.08),
     )
     return figure
 
@@ -173,8 +173,8 @@ def spend_pace(actual: pd.DataFrame, prior: pd.DataFrame | None, clock, *, budge
         textfont=dict(color=t.INK, size=13), hoverinfo="skip",
     ))
     figure.update_layout(
-        height=230, xaxis=_day_axis(clock.start, clock.length), yaxis=_money_axis(rangemode="tozero"),
-        legend=dict(y=-0.28, yanchor="top"), margin=dict(l=8, r=8, t=8, b=8),
+        xaxis=_day_axis(clock.start, clock.length), yaxis=_money_axis(rangemode="tozero"),
+        height=250, margin=dict(l=8, r=8, t=28, b=8),
     )
     return figure
 
