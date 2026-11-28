@@ -105,9 +105,14 @@ def ideas(
     links: pd.DataFrame,
     *,
     today: date | None = None,
+    include_inferred: bool = False,
 ) -> pd.DataFrame:
     """
     One row per kind of past event, most often held first.
+
+    Cost comes from confirmed links only: a rule-matched ("inferred") link is a
+    guess until someone confirms it, and an idea's average cost is read as
+    fact. `include_inferred=True` counts the guesses too.
 
     Columns: Kind, Times, Last held (date), Last title, Average attendance, Last
     attendance, Average cost (None when no held event has linked spending),
@@ -132,6 +137,8 @@ def ideas(
     cost = pd.Series(dtype=float)
     if links is not None and not links.empty and spending is not None and not spending.empty:
         out = spending[pd.to_numeric(spending["amount"], errors="coerce") < 0]
+        if not include_inferred and "status" in links.columns:
+            links = links[links["status"].isna() | (links["status"] != "inferred")]
         joined = links.merge(out[["transactionid", "amount"]], left_on="transaction_id", right_on="transactionid")
         cost = (-joined.groupby("event_id")["amount"].sum()).astype(float)
     held["cost"] = held["event_id"].map(cost)

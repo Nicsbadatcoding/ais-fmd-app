@@ -536,13 +536,45 @@ def _sentence(text: str) -> str:
     return (text[:1].upper() + text[1:] + ".") if text else ""
 
 
-def event_spending(transactions: pd.DataFrame, links: pd.DataFrame) -> pd.DataFrame:
-    """event_id -> Spent (positive dollars) and Purchases, from confirmed links."""
+CONFIRMED, INFERRED = "confirmed", "inferred"
+
+
+def link_status(links: pd.DataFrame) -> pd.Series:
+    """Each link's status; a link with no status (older rows, test frames) is confirmed."""
+    if links is None or links.empty:
+        return pd.Series(dtype=str)
+    if "status" not in links.columns:
+        return pd.Series(CONFIRMED, index=links.index)
+    return links["status"].where(links["status"].notna(), CONFIRMED).astype(str)
+
+
+def event_spending(
+    transactions: pd.DataFrame, links: pd.DataFrame, statuses: tuple[str, ...] | None = (CONFIRMED,)
+) -> pd.DataFrame:
+    """
+    event_id -> Spent (positive dollars) and Purchases, from links with one of `statuses`.
+
+    The default counts confirmed links only: a rule-matched ("inferred") link
+    is a guess until a VP or the treasurer confirms it, so it must not show up
+    as what the event cost. The matching guesses are always reported beside it
+    as `Inferred` (dollars) and `InferredPurchases`; `statuses=None` counts
+    every link in Spent.
+    """
+    columns = ["event_id", "Spent", "Purchases", "Inferred", "InferredPurchases"]
     if links is None or links.empty or transactions is None or transactions.empty:
-        return pd.DataFrame(columns=["event_id", "Spent", "Purchases"])
-    joined = links.merge(
+        return pd.DataFrame(columns=columns)
+    joined = links.assign(_status=link_status(links)).merge(
         transactions[["transactionid", "amount"]], left_on="transaction_id", right_on="transactionid"
     )
     joined["amount"] = pd.to_numeric(joined["amount"], errors="coerce").fillna(0)
-    grouped = joined.groupby("event_id").agg(Spent=("amount", lambda s: -s.sum()), Purchases=("amount", "size"))
-    return grouped.reset_index()
+    joined["_spent"] = -joined["amount"]
+    counted = joined if statuses is None else joined[joined["_status"].isin(statuses)]
+    guessed = joined[joined["_status"] == INFERRED]
+    out = pd.DataFrame({"event_id": sorted(joined["event_id"].unique())}).set_index("event_id")
+    out["Spent"] = counted.groupby("event_id")["_spent"].sum()
+    out["Purchases"] = counted.groupby("event_id")["_spent"].size()
+    out["Inferred"] = guessed.groupby("event_id")["_spent"].sum()
+    out["InferredPurchases"] = guessed.groupby("event_id")["_spent"].size()
+    out[["Spent", "Inferred"]] = out[["Spent", "Inferred"]].fillna(0.0)
+    out[["Purchases", "InferredPurchases"]] = out[["Purchases", "InferredPurchases"]].fillna(0).astype(int)
+    return out.reset_index()[columns]

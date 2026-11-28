@@ -90,7 +90,7 @@ PAGES: tuple[PageInfo, ...] = (
         ("upload", "upload a bank statement", "upload a statement", "upload statements", "import statement"),
     ),
     PageInfo(
-        "Events", "Events", None, "member",
+        "Events", "Events", "Calendar", "member",
         "the club calendar synced from the event schedule, with attendance and what each event cost; "
         "purchases that may belong to an event",
         ("event", "events", "calendar", "schedule", "gbm", "attendance", "what did the event cost",
