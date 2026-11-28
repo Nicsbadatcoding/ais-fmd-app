@@ -37,7 +37,7 @@ def test_dark_tokens_when_the_streamlit_theme_is_dark(monkeypatch):
 
 
 def test_the_streamlit_config_pairs_a_light_and_a_dark_theme():
-    config = (UI_DIR.parent.parent / ".streamlit" / "config.toml").read_text()
+    config = (UI_DIR.parent.parent / ".streamlit" / "config.toml").read_text(encoding="utf-8")
     assert "[theme.light]" in config and "[theme.dark]" in config
     assert 'base = "light"' not in config, "a pinned base would stop Streamlit following the device"
     assert theme.DARK.CANVAS in config and theme.LIGHT.CANVAS in config
@@ -49,12 +49,12 @@ _CONSTANT = re.compile(r"\btheme\.(" + "|".join(sorted(theme.TOKEN_NAMES, key=le
 @pytest.mark.parametrize("path", sorted(p for d in (UI_DIR, VIEWS_DIR) for p in d.glob("*.py") if p.name != "theme.py"))
 def test_ui_code_reads_colours_at_draw_time_not_import_time(path):
     # `theme.INK` is the light value whatever the session's theme; `theme.tokens().INK` follows it.
-    hits = [line.strip() for line in path.read_text().splitlines() if _CONSTANT.search(line)]
+    hits = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if _CONSTANT.search(line)]
     assert not hits, f"{path.name} reads a light-only token: {hits[:3]}"
 
 
 def test_the_appearance_helper_exists_and_speaks_streamlits_protocol():
-    page = (UI_DIR / "appearance" / "index.html").read_text()
+    page = (UI_DIR / "appearance" / "index.html").read_text(encoding="utf-8")
     assert "streamlit:componentReady" in page and "streamlit:setComponentValue" in page
     assert "stActiveTheme-" in page and "VERSION = 2;" in page, "Streamlit 1.66 stores the theme under stActiveTheme-<path>-v2"
     assert appearance.CHOICES == ("System", "Light", "Dark")

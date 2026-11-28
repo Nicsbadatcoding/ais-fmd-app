@@ -85,7 +85,7 @@ PAGES: tuple[PageInfo, ...] = (
         ("needs attention", "review queue", "disputed", "ai check", "uncategorized", "uncategorised", "needs review", "categorize", "categorise", "miscategorized"),
     ),
     PageInfo(
-        "Import", "Transactions", "Import", "treasurer",
+        "Import", "Transactions", "Import & review", "treasurer",
         "import a Venmo or Wells Fargo statement into the ledger, with Haiku's suggestions and the spend review",
         ("upload", "upload a bank statement", "upload a statement", "upload statements", "import statement"),
     ),

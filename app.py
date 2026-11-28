@@ -71,7 +71,7 @@ PAGES = {
         # Dashboard merged into Home on 2026-11-08 ("This term in detail").
         ("ais_fmd/views/DuesHub.py", "Dues", ":material/groups:", auth.Role.MEMBER),
         ("ais_fmd/views/TransactionsHub.py", "Transactions", ":material/table_rows:", auth.Role.MEMBER),
-        ("ais_fmd/views/Events.py", "Events", ":material/calendar_month:", auth.Role.MEMBER),
+        ("ais_fmd/views/EventsHub.py", "Events", ":material/calendar_month:", auth.Role.MEMBER),
         ("ais_fmd/views/Planner.py", "Planner", ":material/insights:", auth.Role.TREASURER),
         ("ais_fmd/views/AssistantHub.py", "Assistant", ":material/smart_toy:", auth.Role.MEMBER),
         ("ais_fmd/views/Officer.py", "My Committee", ":material/badge:", auth.Role.OFFICER),

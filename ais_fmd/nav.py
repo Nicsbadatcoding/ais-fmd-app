@@ -31,8 +31,9 @@ VP_PAGES: list[tuple[str, str, str, Role]] = [
     ("ais_fmd/views/Officer.py", "My Committee", ":material/badge:", Role.OFFICER),
     ("ais_fmd/views/MyTransactions.py", "My Transactions", ":material/table_rows:", Role.OFFICER),
     ("ais_fmd/views/MyPlan.py", "My Plan", ":material/event_note:", Role.OFFICER),
-    # The club calendar; money on it is limited to their own committee (Events.py).
-    ("ais_fmd/views/Events.py", "Events", ":material/calendar_month:", Role.MEMBER),
+    # The club calendar, their event plan, and charge confirmation; money on all
+    # three is limited to their own committee (EventsHub.py).
+    ("ais_fmd/views/EventsHub.py", "Events", ":material/calendar_month:", Role.MEMBER),
     # Under My Transactions, as asked. Unlike the two pages above, the Assistant is the
     # shared page, so the scoping is not done here: `assistant.visible_to_asker` gives a
     # VP's tools only their own committee's rows, and `run_tool` refuses questions that

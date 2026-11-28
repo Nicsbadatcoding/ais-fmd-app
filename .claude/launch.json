@@ -4,8 +4,98 @@
     {
       "name": "ais-fmd",
       "runtimeExecutable": ".venv/Scripts/python.exe",
-      "runtimeArgs": ["-m", "streamlit", "run", "app.py", "--server.port", "8501", "--server.headless", "true"],
-      "port": 8501
+      "runtimeArgs": [
+        "-m",
+        "streamlit",
+        "run",
+        "app.py",
+        "--server.port",
+        "8502",
+        "--server.headless",
+        "true"
+      ],
+      "port": 8502
+    },
+    {
+      "name": "ais-fmd-seeded",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "-m",
+        "streamlit",
+        "run",
+        "app.py",
+        "--server.port",
+        "8505",
+        "--server.headless",
+        "true"
+      ],
+      "env": {
+        "AIS_FMD_SANDBOX_DB": "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy-ais-fmd-app\\d67c0620-0cc1-437c-a826-b15d0f0ef6f6\\scratchpad\\seeded\\seeded.db"
+      },
+      "port": 8505
+    },
+    {
+      "name": "pr9-marc",
+      "runtimeExecutable": "powershell.exe",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy-ais-fmd-app\\d67c0620-0cc1-437c-a826-b15d0f0ef6f6\\scratchpad\\run-pr9.ps1"],
+      "port": 8506
+    },
+    {
+      "name": "pr11-mine",
+      "runtimeExecutable": "powershell.exe",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy-ais-fmd-app\\d67c0620-0cc1-437c-a826-b15d0f0ef6f6\\scratchpad\\run-pr11.ps1"],
+      "port": 8507
+    },
+    {
+      "name": "combined",
+      "runtimeExecutable": "powershell.exe",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy-ais-fmd-app\\d67c0620-0cc1-437c-a826-b15d0f0ef6f6\\scratchpad\\run-combined.ps1"],
+      "port": 8508
+    },
+    {
+      "name": "pr10-plan",
+      "runtimeExecutable": "powershell.exe",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy-ais-fmd-app\\d67c0620-0cc1-437c-a826-b15d0f0ef6f6\\scratchpad\\run-pr10.ps1"],
+      "port": 8509
+    },
+    {
+      "name": "statement-check",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "streamlit", "run", "app.py", "--server.port", "8510", "--server.headless", "true"],
+      "env": {
+        "AIS_FMD_SANDBOX_DB": "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy-ais-fmd-app\\ca8518a7-9c11-4c9c-a4f0-22cc9ba56cda\\scratchpad\\appdb\\statement-check.db"
+      },
+      "port": 8510
+    },
+    {
+      "name": "pr17-mason",
+      "runtimeExecutable": "powershell.exe",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\02e0b6da08b2362f\\2a06d32e-edcf-44a7-a785-ff579514ef52\\scratchpad\\run-pr17.ps1"],
+      "port": 8511
+    },
+    {
+      "name": "ais-fmd-test-project",
+      "runtimeExecutable": "powershell.exe",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "C:\\Users\\durpy\\fmd-test-run\\run-test-app.ps1"
+      ],
+      "port": 8503
+    },
+    {
+      "name": "ais-fmd-haiku-relay",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy--claude-spares-spare-0leaxr\\8b34fb80-4f12-4595-a5e1-80d7be97f9aa\\scratchpad\\live_launcher.py"
+      ],
+      "env": {
+        "AIS_FMD_SANDBOX_DB": "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy--claude-spares-spare-0leaxr\\8b34fb80-4f12-4595-a5e1-80d7be97f9aa\\scratchpad\\live2\\live.db",
+        "AIS_FMD_RELAY_DIR": "C:\\Users\\durpy\\AppData\\Local\\Temp\\claude\\C--Users-durpy--claude-spares-spare-0leaxr\\8b34fb80-4f12-4595-a5e1-80d7be97f9aa\\scratchpad\\live2\\relay"
+      },
+      "port": 8504
     }
   ]
 }
