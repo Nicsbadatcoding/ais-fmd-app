@@ -77,6 +77,19 @@ class KindProfile:
     last_semester: str | None = None  # semester of last_held ("Fall 2026")
     held_semesters: tuple[str, ...] = ()  # every semester it was held in, oldest first
     costed_share: float = 0.0         # costed_events / occurrences: how much of the history has spending
+    # --- What a VP is shown about how far to trust the card (council #3, #4) ---
+    cost_low: float | None = None     # middle half (25th-75th percentile) of per-event cost; None if nothing costed
+    cost_high: float | None = None
+    headcount_events: int = 0         # costed events that also have attendance: what a per-head rate rests on
+    check_reason: str | None = None   # plain-English warning when the estimate is suspect, else None
+    happens_level: str = "rare"       # "reliable" | "occasional" | "rare"
+    cost_level: str = "none"          # "solid" | "rough" | "none"
+    when_text: str = ""               # "usually Wednesdays around 6:30 PM, about 8 a semester"
+    when_text_any_day: str = ""       # the same without the weekday, for a date moved off it
+    seasons: tuple[str, ...] = ()     # "Spring" / "Summer" / "Fall": the seasons it has been held in
+    # The past events behind the card, newest first, at most MAX_EVIDENCE:
+    # (date, title, attendance or None, linked dollars or None, confirmed dollars or None)
+    evidence_rows: tuple = ()
 
 
 @dataclass
@@ -94,15 +107,37 @@ class Recommendation:
     expected_attendance: int | None
     fixed_cost: float
     per_head_cost: float
-    reason: str                       # plain English, e.g. "Held 6 times in 4 semesters, usually week 3 on Wednesday"
+    reason: str                       # plain English, e.g. "Held 6 times over 4 semesters. About 45 people. ..."
     confidence: float
     priority: float                   # higher = keep first when the budget is tight
     within_budget: bool = True        # set by fit_to_budget
     profile: KindProfile | None = None
+    when_text: str = ""               # plain "when", true of this date (no weekday the date is not on)
+    excluded_from_total: bool = False  # cost unknown or suspect: shown, but not counted in the budget total
 
     @property
     def estimated_cost(self) -> float:
         return estimate_cost(self.fixed_cost, self.per_head_cost, self.expected_attendance)
+
+    @property
+    def happens_level(self) -> str | None:
+        return self.profile.happens_level if self.profile else None
+
+    @property
+    def cost_level(self) -> str | None:
+        return self.profile.cost_level if self.profile else None
+
+    @property
+    def check_reason(self) -> str | None:
+        return self.profile.check_reason if self.profile else None
+
+    @property
+    def cost_low(self) -> float | None:
+        return self.profile.cost_low if self.profile else None
+
+    @property
+    def cost_high(self) -> float | None:
+        return self.profile.cost_high if self.profile else None
 
     def as_planned_event(self) -> dict:
         """The dict `repositories.save_planned_event` takes, for when a VP picks this."""
@@ -132,6 +167,7 @@ class BudgetFit:
     buffer: float                     # budget - target: wiggle room for extra charges
     remaining: float                  # target - planned - suggested (may be negative)
     recommendations: list[Recommendation] = field(default_factory=list)
+    not_counted: int = 0              # recommendations left out of `suggested` (cost unknown or suspect)
 
 
 
@@ -221,6 +257,13 @@ _MIN_ATTENDANCE_CV = 0.15
 _CONFIDENCE_CAP = 0.95
 THIN_COVERAGE = 0.4          # below this share of events with spending, the cost is flagged as thin
 _ONE_OFF_PRIORITY = 0.25     # a one-off, when asked for, ranks well below the staples
+_RARE_PRIORITY = 0.5         # "rare" kinds rank below the ones that reliably happen
+_CHECK_PRIORITY = 0.7        # a card with a "check this" warning ranks below one without
+
+
+def _excluded(profile: KindProfile | None) -> bool:
+    """Cost unknown, or flagged as suspect: shown on the plan, but left out of the suggested total."""
+    return bool(profile and (profile.cost_level == "none" or profile.check_reason))
 
 
 def _to_date(value: object) -> date | None:
@@ -354,6 +397,139 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
+_EMPTY_TEXT = {"", "nan", "none", "null", "nat", "n/a", "na"}
+MAX_EVIDENCE = 12
+_SEASON_ORDER = ("Spring", "Summer", "Fall")
+_WEEKDAYS_PLURAL = tuple(w + "s" for w in _WEEKDAYS)
+_TIME_AGREE_SHARE = 0.6        # share of dated past events whose start must agree to quote a time
+_TIME_AGREE_MINUTES = 60
+_EARLIEST_QUOTED_START = 9 * 60   # an "8:00 AM" club event is a parsing guess, not something to print
+# check_reason thresholds (council #3)
+_PER_HEAD_HIGH, _PER_HEAD_LOW = 2.5, 0.4
+_DOMINANT_CHARGE = 0.6
+
+
+def _clean_text(value: object) -> str | None:
+    """A cell as plain text, or None for blanks and the strings pandas/None leave behind ("nan")."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    text = " ".join(str(value).split())
+    return None if text.lower() in _EMPTY_TEXT else text
+
+
+def _percentile(values: list[float], q: float) -> float:
+    """Linear-interpolated percentile (q in 0-1) of a non-empty list."""
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = q * (len(ordered) - 1)
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(ordered) - 1)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
+
+
+def _money(value: float) -> str:
+    return f"${value:,.0f}"
+
+
+def _kinds(kind: str, count: int) -> str:
+    """"GBM" -> "GBMs" (for 2 or more) / "GBM"; kinds already ending in s stay as they are."""
+    return kind if count == 1 or kind.lower().endswith("s") else kind + "s"
+
+
+def _season_of_label(label: str | None, day: date) -> str:
+    word = (label or "").split(" ")[0].capitalize()
+    return word if word in _SEASON_ORDER else _season(day)
+
+
+def _season_of_semester(semester: str) -> str | None:
+    word = (semester or "").strip().split(" ")[0].capitalize()
+    return word if word in _SEASON_ORDER else None
+
+
+def _part_of_month(day: date) -> str:
+    return "early" if day.day <= 10 else ("mid" if day.day <= 20 else "late")
+
+
+def _quoted_time(starts: list[str | None], total: int) -> str | None:
+    """
+    "6:30 PM" when at least 60% of the kind's dated past events started within an
+    hour of each other, else None (a time a minority used is not "usually").
+    """
+    minutes = []
+    for text in starts:
+        if text:
+            try:
+                h, m = text.split(":")
+                minutes.append(int(h) * 60 + int(m))
+            except ValueError:
+                continue
+    if not minutes or total <= 0:
+        return None
+    best: list[int] = []
+    for anchor in minutes:
+        group = [m for m in minutes if abs(m - anchor) <= _TIME_AGREE_MINUTES]
+        if len(group) > len(best):
+            best = group
+    if len(best) / total < _TIME_AGREE_SHARE:
+        return None
+    centre = int(round(float(median(best)) / 5.0) * 5)
+    if centre < _EARLIEST_QUOTED_START:
+        return None
+    return _clock_12h(f"{centre // 60:02d}:{centre % 60:02d}")
+
+
+def _when_texts(days: list[date], starts: list[str | None], per_semester: float,
+                semesters_seen: int, weekday: int) -> tuple[str, str]:
+    """
+    (with weekday, without weekday) plain "when" phrases. Never a week of the term.
+
+      usually Wednesdays around 6:30 PM, about 8 a semester
+      once a semester, usually early February
+      usually a Saturday in mid-October            (a single past event)
+    The weekday is named only when at least half the past events fell on it.
+    """
+    n = len(days)
+    if n == 0:
+        return "", ""
+    clock = _quoted_time(starts, n)
+    around = f" around {clock}" if clock else ""
+    day_share = sum(1 for d in days if d.weekday() == weekday) / n
+    names_day = day_share >= 0.5
+    count = max(1, _round_half_up(per_semester))
+    ordinals = sorted(d.timetuple().tm_yday for d in days)
+    mid = date(2001, 1, 1) + timedelta(days=int(median(ordinals)) - 1)
+    part = _part_of_month(mid)
+    when_month = f"{part}{'-' if part == 'mid' else ' '}{mid.strftime('%B')}"
+
+    def build(with_day: bool) -> str:
+        if count >= 2:
+            lead = f"usually {_WEEKDAYS_PLURAL[weekday]}{around}" if with_day and names_day else                 (f"usually{around}" if clock else "")
+            tail = f"about {count} a semester"
+            return f"{lead}, {tail}" if lead else tail
+        if semesters_seen >= 2:
+            if len({_season(d) for d in days}) > 1:      # Fall and Spring dates would average into May
+                return f"once a semester{', usually' + around if around else ''}"
+            return f"once a semester, usually {when_month}{around}"
+        article = f"a {_WEEKDAYS[weekday]} in " if with_day and names_day else "in "
+        return f"usually {article}{when_month}{around}"
+
+    return build(True), build(False)
+
+
+def _happens_level(occurrences: int, semesters_seen: int) -> str:
+    if occurrences >= 5 and semesters_seen >= 3:
+        return "reliable"
+    return "occasional" if occurrences >= 2 else "rare"
+
+
+def _per_head_rate(fixed: float, per_head: float, attendance: int | None) -> float | None:
+    """Dollars a person at a typical event of this kind, or None when it can't be said."""
+    if not attendance or attendance <= 0 or (fixed <= 0 and per_head <= 0):
+        return None
+    return estimate_cost(fixed, per_head, attendance) / attendance
+
+
 def _committee_lines(committee_id: int) -> set[int]:
     """Budget lines whose charges belong to this committee, retired lines (Meeting Food...) included."""
     lines = {int(c) for c in budget_ids_for(committee_id)}
@@ -361,9 +537,12 @@ def _committee_lines(committee_id: int) -> set[int]:
     return lines
 
 
-def _event_costs(events: pd.DataFrame, links: pd.DataFrame, transactions: pd.DataFrame,
-                 committee_id: int) -> dict[object, tuple[float, float]]:
-    """event_id -> (dollars spent, weight 0-1) from this committee's own budget lines only."""
+def _event_cost_detail(events: pd.DataFrame, links: pd.DataFrame, transactions: pd.DataFrame,
+                       committee_id: int) -> dict[object, tuple[float, float, float, float]]:
+    """
+    event_id -> (dollars spent, weight 0-1, largest single charge, dollars from confirmed links),
+    from this committee's own budget lines only.
+    """
     if links is None or links.empty or transactions is None or transactions.empty:
         return {}
     lines = _committee_lines(committee_id)
@@ -388,13 +567,21 @@ def _event_costs(events: pd.DataFrame, links: pd.DataFrame, transactions: pd.Dat
         confirmed = pd.Series(True, index=joined.index)
     joined["w"] = confirmed.astype(float) + (~confirmed).astype(float) * INFERRED_WEIGHT * confidence.clip(0, 1)
     joined["out"] = -joined["amount"]
-    result: dict[object, tuple[float, float]] = {}
+    joined["confirmed_out"] = joined["out"].where(confirmed, 0.0)
+    result: dict[object, tuple[float, float, float, float]] = {}
     for event_id, group in joined.groupby("event_id", sort=False):
         total = float(group["out"].sum())
         if total <= 0:
             continue
-        result[event_id] = (total, float((group["out"] * group["w"]).sum() / total))
+        result[event_id] = (total, float((group["out"] * group["w"]).sum() / total),
+                            float(group["out"].max()), float(group["confirmed_out"].sum()))
     return result
+
+
+def _event_costs(events: pd.DataFrame, links: pd.DataFrame, transactions: pd.DataFrame,
+                 committee_id: int) -> dict[object, tuple[float, float]]:
+    """event_id -> (dollars spent, weight 0-1) from this committee's own budget lines only."""
+    return {k: (v[0], v[1]) for k, v in _event_cost_detail(events, links, transactions, committee_id).items()}
 
 
 def _cost_model(costed: list[tuple[float, float, float | None]], occurrences: int
@@ -408,11 +595,19 @@ def _cost_model(costed: list[tuple[float, float, float | None]], occurrences: in
     non-negative slope.
 
     Otherwise an average over the costed events only (never over events with no
-    spending): the weighted mean of cost / that event's own attendance, as
-    per_head with fixed 0, so the UI's headcount scales it; if no costed event has
-    an attendance, fixed = the weighted mean cost. The basis reads "average" and,
-    when fewer than THIN_COVERAGE of the kind's events have spending, "average of
-    N costed events" so the page can say how thin the evidence is.
+    spending), and how far a per-head rate can be trusted depends on
+    `headcount_events` = costed events that also have an attendance:
+
+      * 3 or more: the weighted mean of cost / that event's own attendance, as
+        per_head with fixed 0, so the UI's headcount scales it. Basis "average".
+      * exactly 2: the same, but the basis says so: "average, rough per-head
+        (only 2 headcounts)".
+      * 0 or 1: a per-head rate would rest on nothing, so none is made up:
+        fixed = the median event cost and per_head = 0. Basis "average".
+
+    When fewer than THIN_COVERAGE of the kind's events have spending, the basis
+    reads "average of N events with spending" so the page can say how thin the
+    evidence is.
     """
     if not costed:
         return 0.0, 0.0, "no spending data"
@@ -434,12 +629,13 @@ def _cost_model(costed: list[tuple[float, float, float | None]], occurrences: in
                     b = sum(w * a * c for c, w, a in pts) / sum(w * a * a for _, w, a in pts)
                 return float(a0), float(b), "per-head fit"
     thin = len(costed) < THIN_COVERAGE * occurrences
-    basis = f"average of {_plural(len(costed), 'costed event')}" if thin else "average"
-    if pts:
+    basis = f"average of {_plural(len(costed), 'event')} with spending" if thin else "average"
+    if len(pts) >= 2:
+        if len(pts) < _MIN_FIT_EVENTS and not thin:
+            basis = f"average, rough per-head (only {len(pts)} headcounts)"
         total_w = sum(w for _, w, _ in pts)
         return 0.0, float(sum(w * (c / a) for c, w, a in pts) / total_w), basis
-    total_w = sum(max(w, 1e-6) for _, w, _ in costed)
-    return float(sum(c * max(w, 1e-6) for c, w, _ in costed) / total_w), 0.0, basis
+    return float(median(c for c, _, _ in costed)), 0.0, basis
 
 
 def _confidence(occurrences: int, costed: int, weight_share: float, last: date, today: date) -> float:
@@ -481,7 +677,8 @@ def build_profiles(
     mine = mine[mine["day"].map(lambda d: d < today)]
     if mine.empty:
         return []
-    costs = _event_costs(mine, links, transactions, committee_id)
+    detail = _event_cost_detail(mine, links, transactions, committee_id)
+    costs = {k: (v[0], v[1]) for k, v in detail.items()}
     other = _other_committee_pattern(committee_id)
 
     def keep(row) -> bool:
@@ -503,7 +700,7 @@ def build_profiles(
     mine = mine[mine["key"] != ""].sort_values(["day", "event_id"], kind="stable")
 
     lookup = _semester_lookup(terms)
-    profiles: list[KindProfile] = []
+    drafts: list[dict] = []
 
     for _, group in mine.groupby("key", sort=False):
         records = group.to_dict("records")
@@ -515,10 +712,12 @@ def build_profiles(
             att = pd.to_numeric(r.get("attendance"), errors="coerce")
             att = None if pd.isna(att) or att <= 0 else float(att)
             cost, weight = costs.get(r["event_id"], (None, 0.0))
+            _, _, biggest, confirmed = detail.get(r["event_id"], (0.0, 0.0, 0.0, 0.0))
             row = {
                 "day": r["day"], "title": r["title"], "kind": r["kind"], "sem": label,
                 "week": max(0, (r["day"] - anchor).days // 7), "att": att, "cost": cost, "weight": weight,
-                "start": start_text, "loc": " ".join(str(r.get("location") or "").split()) or None,
+                "biggest": biggest, "confirmed": confirmed,
+                "start": start_text, "loc": _clean_text(r.get("location")),
             }
             old = merged.get(r["day"])
             if old is None:
@@ -527,7 +726,8 @@ def build_profiles(
             for field_ in ("att", "start", "loc"):
                 old[field_] = old[field_] if old[field_] is not None else row[field_]
             if row["cost"] is not None and (old["cost"] is None or row["cost"] > old["cost"]):
-                old["cost"], old["weight"] = row["cost"], row["weight"]
+                for field_ in ("cost", "weight", "biggest", "confirmed"):
+                    old[field_] = row[field_]
         rows = list(merged.values())
         kind = Counter(r["kind"] for r in rows).most_common(1)[0][0]
 
@@ -550,10 +750,35 @@ def build_profiles(
         last = rows[-1]
         share = sum(w for _, w, _ in costed) / len(costed) if costed else 0.0
         titles = list(dict.fromkeys(str(r["title"]).strip() for r in reversed(rows)))[:_MAX_EXAMPLES]
-        profiles.append(KindProfile(
+        weekday = int(_mode([r["day"].weekday() for r in rows], 0))
+        days = [r["day"] for r in rows]
+        when, when_any = _when_texts(days, [r["start"] for r in rows], per_semester, len(sems), weekday)
+        costs_list = [c for c, _, _ in costed]
+        if not costs_list:
+            low = high = None
+        elif len(costs_list) < 3:
+            low, high = min(costs_list), max(costs_list)
+        else:
+            low, high = _percentile(costs_list, 0.25), _percentile(costs_list, 0.75)
+        total_spend = sum(costs_list)
+        biggest = max((r["biggest"] for r in rows if r["cost"] is not None), default=0.0)
+        if len(costed) == 1:
+            check = (f"Based on one payment of {_money(costs_list[0])} "
+                     f"that may cover more than this event.")
+        elif len(costed) >= 3 and total_spend > 0 and biggest / total_spend > _DOMINANT_CHARGE:
+            check = (f"One payment of {_money(biggest)} is most of what this adds up to, "
+                     f"so it may cover more than one event.")
+        else:
+            check = None
+        evidence = tuple(
+            (r["day"], str(r["title"]).strip(), None if r["att"] is None else int(round(r["att"])),
+             r["cost"], (r["confirmed"] if r["cost"] is not None else None))
+            for r in sorted(rows, key=lambda r: r["day"], reverse=True)[:MAX_EVIDENCE]
+        )
+        seasons = tuple(sorted({_season_of_label(r["sem"], r["day"]) for r in rows}, key=_SEASON_ORDER.index))
+        drafts.append(dict(
             committee_id=int(committee_id), kind=str(kind), occurrences=len(rows), semesters_seen=len(sems),
-            per_semester=per_semester, typical_weeks=tuple(weeks),
-            typical_weekday=int(_mode([r["day"].weekday() for r in rows], 0)),
+            per_semester=per_semester, typical_weeks=tuple(weeks), typical_weekday=weekday,
             typical_start=_mode([r["start"] for r in rows]),
             typical_location=_mode([r["loc"] for r in rows]),
             median_attendance=med_att, fixed_cost=round(fixed, 2), per_head_cost=round(per_head, 4),
@@ -561,7 +786,31 @@ def build_profiles(
             confidence=_confidence(len(rows), len(costed), share, last["day"], today),
             last_held=last["day"], examples=tuple(titles), last_semester=last["sem"],
             costed_share=round(len(costed) / len(rows), 3), held_semesters=tuple(sems),
+            cost_low=None if low is None else round(low, 2), cost_high=None if high is None else round(high, 2),
+            headcount_events=sum(1 for _, _, a in costed if a is not None and a > 0),
+            check_reason=check, happens_level=_happens_level(len(rows), len(sems)),
+            when_text=when, when_text_any_day=when_any, seasons=seasons, evidence_rows=evidence,
         ))
+
+    # Per-head cost far from the committee's own norm is suspect (needs a few kinds to define "norm").
+    rates = {i: _per_head_rate(d["fixed_cost"], d["per_head_cost"], d["median_attendance"])
+             for i, d in enumerate(drafts)}
+    known = [r for r in rates.values() if r]
+    norm = float(median(known)) if len(known) >= 3 else None
+    profiles: list[KindProfile] = []
+    for i, d in enumerate(drafts):
+        rate = rates[i]
+        if d["check_reason"] is None and norm and rate:
+            if rate > _PER_HEAD_HIGH * norm or rate < _PER_HEAD_LOW * norm:
+                d["check_reason"] = (f"Works out to about ${rate:,.2f} a person, far from the usual "
+                                     f"${norm:,.2f} for this committee's events.")
+        if d["costed_events"] == 0:
+            d["cost_level"] = "none"
+        elif d["costed_events"] >= 4 and d["costed_share"] >= THIN_COVERAGE and d["check_reason"] is None:
+            d["cost_level"] = "solid"
+        else:
+            d["cost_level"] = "rough"
+        profiles.append(KindProfile(**d))
     profiles.sort(key=lambda p: (p.occurrences, p.last_held or date.min), reverse=True)
     return profiles
 
@@ -579,32 +828,33 @@ def _days_of(frame: pd.DataFrame | None) -> set[date]:
     return {d for d in frame["event_date"].map(_to_date) if d is not None}
 
 
-def _reason(p: KindProfile, week: int) -> str:
-    when = f"week {week + 1} on {_WEEKDAYS[p.typical_weekday]}"
+def _reason(p: KindProfile) -> str:
+    """Plain-language "why this card": how often, how many people, what it cost. No jargon, no weeks."""
     if p.occurrences == 1:
-        first = f"Held once, in {p.last_semester or 'an earlier semester'}, in {when}"
+        parts = [f"Held once, in {p.last_semester or 'an earlier semester'}."]
     else:
-        first = (f"Held {_plural(p.occurrences, 'time')} over {_plural(p.semesters_seen, 'semester')}, "
-                 f"usually {when}")
-    clock = _clock_12h(p.typical_start)
-    if clock:
-        first += f" at {clock}"
-    parts = [first]
+        parts = [f"Held {_plural(p.occurrences, 'time')} over {_plural(p.semesters_seen, 'semester')}."]
     if p.median_attendance:
-        parts.append(f"about {p.median_attendance} people")
-    costed = _plural(p.costed_events, "costed event")
-    if p.cost_basis == "per-head fit":
-        fixed = f"${p.fixed_cost:,.0f} plus " if p.fixed_cost >= 0.5 else ""
-        parts.append(f"{fixed}${p.per_head_cost:,.2f} a head from {costed}")
-    elif p.cost_basis.startswith("average") and p.per_head_cost > 0:
-        parts.append(f"about ${p.per_head_cost:,.2f} a head from {costed}")
-    elif p.cost_basis.startswith("average"):
-        parts.append(f"about ${p.fixed_cost:,.0f} an event from {costed}")
+        parts.append(f"About {p.median_attendance} people.")
+    n, h = p.costed_events, p.headcount_events
+    past = f"{n} past {_kinds(p.kind, n)}"
+    if n == 0 or p.cost_basis == "no spending data":
+        parts.append(f"No spending is linked to past {_kinds(p.kind, 2)} yet, so there is no cost estimate.")
     else:
-        parts.append("no spending data yet")
-    if p.costed_events and p.occurrences > 1 and p.costed_share < THIN_COVERAGE:
-        parts[-1] += f" (only {p.costed_events} of {p.occurrences} have linked spending, so treat it as a floor)"
-    text = "; ".join(parts) + "."
+        headcount = ("all had a headcount" if h == n else
+                     "none had a headcount" if h == 0 else f"{h} had a headcount")
+        if n <= 2:
+            typical = estimate_cost(p.fixed_cost, p.per_head_cost, p.median_attendance)
+            parts.append(f"Cost from {past} ({headcount}): a rough guess of about {_money(typical)}.")
+        elif p.cost_low is not None and p.cost_high is not None:
+            parts.append(f"Cost from {past} ({headcount}): usually "
+                         f"{_money(p.cost_low)}\u2013{_money(p.cost_high)}.")
+        if p.per_head_cost > 0 and h < 3:
+            parts.append(f"Only {_plural(h, 'event')} had a headcount, so the per-person rate is rough.")
+        if p.occurrences > 1 and p.costed_share < THIN_COVERAGE:
+            parts.append(f"Only {n} of {p.occurrences} {'has' if n == 1 else 'have'} linked spending, "
+                         f"so it may be low.")
+    text = " ".join(parts)
     if p.kind in GAME_KINDS and p.examples:
         text += f" Past games: {', '.join(p.examples)}."
     return text
@@ -620,6 +870,7 @@ def recommend(
     club_events: pd.DataFrame | None = None,
     include_one_offs: bool = False,
     min_confidence: float = 0.0,
+    any_season: bool = False,
 ) -> list[Recommendation]:
     """
     Lay each profile's usual count onto `semester` (dates inside `window`).
@@ -635,9 +886,15 @@ def recommend(
     held once in one of the last two semesters come back too, at low priority
     ("Held once, in Fall 2026"). `min_confidence` drops profiles below it.
 
+    A kind is only suggested for a semester whose season (Fall/Spring/Summer) it
+    has been held in before (a Halloween party is not suggested in Spring);
+    `any_season=True` switches that off.
+
     Weeks count from the usual start of the season (Spring = Jan 5, Fall = Aug
     15), the same anchor `build_profiles` uses, then are clamped into `window`.
-    The reason text shows the week 1-based.
+    A day that clashes moves by whole weeks first (the same weekday, up to two
+    weeks either way, inside the window); only when none of those is free does
+    it move 1-3 days, and then its `when_text` no longer names a weekday.
     """
     if not profiles or window is None:
         return []
@@ -655,9 +912,12 @@ def recommend(
     last_two = set(sorted({s_ for p in profiles for s_ in (p.held_semesters or (p.last_semester,)) if s_},
                           key=_semester_order, reverse=True)[:2])
 
+    target_season = None if any_season else _season_of_semester(semester)
     drafts = []
     for p in profiles:
         if p.confidence < min_confidence:
+            continue
+        if target_season and p.seasons and target_season not in p.seasons:
             continue
         one_off = p.occurrences < 2
         if one_off:
@@ -681,21 +941,33 @@ def recommend(
 
     taken = set(busy)
     out: list[Recommendation] = []
-    offsets = (0, 1, -1, 2, -2, 3, -3)
+    week_moves = (0, 7, -7, 14, -14)
+    day_moves = (1, -1, 2, -2, 3, -3)
     for base, p, n, count, week, key in drafts:
-        candidates = [base + timedelta(days=o) for o in offsets if start <= base + timedelta(days=o) <= end]
-        day = next((c for c in candidates if c not in taken and c not in club), None) \
-            or next((c for c in candidates if c not in taken), base)
+        same_weekday = [base + timedelta(days=o) for o in week_moves
+                        if start <= base + timedelta(days=o) <= end]
+        shifted = [base + timedelta(days=o) for o in day_moves
+                   if start <= base + timedelta(days=o) <= end]
+        day = next((c for c in same_weekday if c not in taken and c not in club), None) \
+            or next((c for c in shifted if c not in taken and c not in club), None) \
+            or next((c for c in same_weekday if c not in taken), None) \
+            or next((c for c in shifted if c not in taken), base)
         taken.add(day)
         title = p.kind if count == 1 else f"{p.kind} #{n}"
         priority = p.confidence * math.log1p(p.occurrences) * (1 - 0.02 * (n - 1))
         if p.occurrences < 2:
             priority *= _ONE_OFF_PRIORITY
+        if p.happens_level == "rare":
+            priority *= _RARE_PRIORITY
+        if p.check_reason:
+            priority *= _CHECK_PRIORITY
+        when = p.when_text if day.weekday() == p.typical_weekday else (p.when_text_any_day or "")
         out.append(Recommendation(
             key=key, committee_id=p.committee_id, semester=semester, kind=p.kind, title=title,
-            event_date=day, start_time=p.typical_start, location=p.typical_location,
+            event_date=day, start_time=p.typical_start, location=_clean_text(p.typical_location),
             expected_attendance=p.median_attendance, fixed_cost=p.fixed_cost, per_head_cost=p.per_head_cost,
-            reason=_reason(p, week), confidence=p.confidence, priority=round(priority, 4), profile=p,
+            reason=_reason(p), confidence=p.confidence, priority=round(priority, 4), profile=p,
+            when_text=when, excluded_from_total=_excluded(p),
         ))
     out.sort(key=lambda r: (r.event_date, r.key))
     return out
@@ -714,23 +986,32 @@ def fit_to_budget(
     that don't fit come back with within_budget False, so the page can still
     show them (greyer). No budget set -> everything fits and target is 0
     (and remaining is 0, since there is nothing to measure against).
+
+    Recommendations whose cost is not known or looks wrong (`excluded_from_total`)
+    are returned with within_budget True but never counted in `suggested` or
+    against the target; `not_counted` says how many there were.
     """
     planned_cost = float(planned_cost or 0.0)
+    recommendations = [r if r.excluded_from_total or not _excluded(r.profile)
+                       else replace(r, excluded_from_total=True) for r in recommendations]
+    counted = [r for r in recommendations if not r.excluded_from_total]
+    left_out = len(recommendations) - len(counted)
     if not budget or float(budget) <= 0:
         kept = [replace(r, within_budget=True) for r in recommendations]
         kept.sort(key=lambda r: (r.event_date, r.key))
-        return BudgetFit(0.0, share, 0.0, planned_cost, sum(r.estimated_cost for r in kept), 0.0, 0.0, kept)
+        return BudgetFit(0.0, share, 0.0, planned_cost, sum(r.estimated_cost for r in counted), 0.0, 0.0, kept,
+                         not_counted=left_out)
     budget = float(budget)
     target = budget * share
     used = planned_cost
     fits: set[str] = set()
-    for r in sorted(recommendations, key=lambda r: (-r.priority, r.event_date, r.key)):
+    for r in sorted(counted, key=lambda r: (-r.priority, r.event_date, r.key)):
         cost = r.estimated_cost
         if used + cost <= target + 1e-9:
             fits.add(r.key)
             used += cost
-    result = sorted((replace(r, within_budget=r.key in fits) for r in recommendations),
+    result = sorted((replace(r, within_budget=r.excluded_from_total or r.key in fits) for r in recommendations),
                     key=lambda r: (r.event_date, r.key))
     suggested = used - planned_cost
     return BudgetFit(budget, share, target, planned_cost, suggested, budget - target,
-                     target - planned_cost - suggested, result)
+                     target - planned_cost - suggested, result, not_counted=left_out)

@@ -241,7 +241,7 @@ flag_ui.updates_panel(
 flow_column, pace_column = st.columns(2, gap="large")
 
 with flow_column, shell.card("committee-flow", order=3):
-    shell.heading("Where the money went")
+    st.subheader("Where the money went")
     # By kind of spending (food, bar tabs, supplies...), not by payee: forty
     # restaurants each with 2% told a VP nothing (2026-11-09).
     spending = scoped if scoped.empty else scoped[~budget_domain.is_transfer(scoped)]
@@ -263,7 +263,7 @@ with flow_column, shell.card("committee-flow", order=3):
         )
 
 with pace_column, shell.card("committee-pace", order=3):
-    shell.heading("Spending pace")
+    st.subheader("Spending pace")
     term_window = date_range_for_semester(bundle.terms, semester)
     if term_window is None:
         shell.empty_state("No term dates on record", f"{semester} has no start and end dates set.")
@@ -366,7 +366,7 @@ st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
 
 # --- Trend and burn rate -----------------------------------------------------
 
-shell.heading("Across semesters")
+st.subheader("Across semesters")
 
 # Projected burn is shown for some committees only (see `vp_committees`). Everyone
 # else gets the semester chart at full width.

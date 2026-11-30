@@ -471,6 +471,21 @@ def apply_headcounts(backend: SqliteBackend, rows: list[dict]) -> tuple[int, int
 
 # --- (c) links ----------------------------------------------------------------------
 
+def _without_rejected(backend: SqliteBackend, links: list[dict], dropped: dict) -> tuple[list[dict], dict]:
+    """Drop pairs a VP rejected: a disputed link is never proposed again."""
+    try:
+        rejected = backend.load_link_rejections()
+    except Exception:  # noqa: BLE001 - a database from before the rejections table
+        return links, dropped
+    if rejected.empty:
+        return links, dropped
+    pairs = {(int(t), int(e)) for t, e in zip(rejected["transaction_id"], rejected["event_id"])}
+    kept = [l for l in links if (int(l["transaction_id"]), int(l["event_id"])) not in pairs]
+    if len(kept) != len(links):
+        dropped = {**dropped, "rejected by a VP": len(links) - len(kept)}
+    return kept, dropped
+
+
 def infer_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
     """The inferred links the rules justify for charges with no link yet, and counts of what was dropped."""
     transactions = backend.fetch_transactions()
@@ -504,7 +519,7 @@ def infer_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
                 "confidence": min(1.0, round(s.score / 2, 2)),
                 "reason": s.reason,
             })
-    return links, dict(dropped)
+    return _without_rejected(backend, links, dict(dropped))
 
 
 # --- (c2) tier 2: "Likely" links ------------------------------------------------------
@@ -624,7 +639,7 @@ def infer_likely_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
             "confidence": round(min(0.5, confidence), 2),
             "reason": f"{LIKELY}{when}; {KIND_PHRASE[kind]}; the nearest {names.get(committee, 'same-committee')} event.",
         })
-    return links, dict(dropped)
+    return _without_rejected(backend, links, dict(dropped))
 
 
 # --- (d) summary --------------------------------------------------------------------

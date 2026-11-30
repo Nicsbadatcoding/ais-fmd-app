@@ -239,8 +239,24 @@ class Backend(ABC):
     def link_transactions_to_events(self, pairs: list[tuple[int, int]], actor: str) -> UpdateResult:
         return self._unsupported("Linking spending to events")
 
-    def unlink_transaction_from_event(self, transaction_id: int, actor: str) -> UpdateResult:
+    def unlink_transaction_from_event(
+        self, transaction_id: int, actor: str, reason: str = ""
+    ) -> UpdateResult:
         return self._unsupported("Linking spending to events")
+
+    def load_link_rejections(self) -> pd.DataFrame:
+        """Active VP rejections (transaction_id, event_id, rejected_by, reason, rejected_at)."""
+        return pd.DataFrame()
+
+    def load_link_history(self, transaction_id: int) -> pd.DataFrame:
+        """One charge's event-link audit rows."""
+        return pd.DataFrame()
+
+    def resolve_event_dispute(
+        self, flag_id: int, verdict: str, actor: str, *, event_id: int | None = None, note: str = ""
+    ) -> UpdateResult:
+        """Treasurer's verdict on a disputed link: 'restore', 'relink' or 'leave'."""
+        return self._unsupported("Resolving disputed event links")
 
     def record_inferred_links(self, links: list[dict], actor: str) -> UpdateResult:
         """Store rule-matched links as 'inferred'; never overwrite an existing link."""

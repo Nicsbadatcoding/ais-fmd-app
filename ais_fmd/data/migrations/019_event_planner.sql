@@ -18,6 +18,14 @@
 --          ALTER TABLE public.planned_events DROP COLUMN start_time, DROP COLUMN end_time,
 --            DROP COLUMN location, DROP COLUMN fixed_cost, DROP COLUMN per_head_cost,
 --            DROP COLUMN source, DROP COLUMN suggestion_key;
+--   transaction_flags.kind / event_id: 'committee' ("This isn't ours") or
+--     'event_link' (a VP disputed which event a charge was linked to; event_id
+--     is the event the link pointed to). Older disputes are backfilled by note.
+--   event_link_rejections: a rejected (charge, event) pair that the rule-based
+--     linker must never re-create until the treasurer restores it (cleared_at).
+--
+--   Undo (additions):  DROP TABLE IF EXISTS public.event_link_rejections;
+--          ALTER TABLE public.transaction_flags DROP COLUMN kind, DROP COLUMN event_id;
 -- ===========================================================================
 
 BEGIN;
@@ -53,5 +61,28 @@ CREATE TABLE IF NOT EXISTS public.event_plan_settings (
 ALTER TABLE public.event_plan_settings ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.event_plan_settings FROM anon, authenticated;
 GRANT ALL ON public.event_plan_settings TO service_role;
+
+ALTER TABLE public.transaction_flags
+    ADD COLUMN IF NOT EXISTS kind     text NOT NULL DEFAULT 'committee'
+        CHECK (kind IN ('committee', 'event_link')),
+    ADD COLUMN IF NOT EXISTS event_id integer;
+
+UPDATE public.transaction_flags SET kind = 'event_link'
+    WHERE kind = 'committee' AND note LIKE 'Disputed link to %';
+
+CREATE TABLE IF NOT EXISTS public.event_link_rejections (
+    transaction_id integer NOT NULL,
+    event_id       integer NOT NULL,
+    rejected_by    text,
+    reason         text,
+    rejected_at    timestamptz DEFAULT now(),
+    cleared_at     timestamptz,
+    cleared_by     text,
+    PRIMARY KEY (transaction_id, event_id)
+);
+
+ALTER TABLE public.event_link_rejections ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.event_link_rejections FROM anon, authenticated;
+GRANT ALL ON public.event_link_rejections TO service_role;
 
 COMMIT;

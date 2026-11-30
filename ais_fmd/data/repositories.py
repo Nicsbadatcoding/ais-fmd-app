@@ -661,8 +661,34 @@ def link_transactions_to_events(pairs: list[tuple[int, int]], actor: str) -> Upd
 
 
 @_blocked_when_read_only(_update_refusal)
-def unlink_transaction_from_event(transaction_id: int, actor: str) -> UpdateResult:
-    result = backend().unlink_transaction_from_event(transaction_id, actor)
+def unlink_transaction_from_event(transaction_id: int, actor: str, reason: str = "") -> UpdateResult:
+    result = backend().unlink_transaction_from_event(transaction_id, actor, reason)
+    if result.updated:
+        invalidate()
+    return result
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _link_rejections(version: int) -> pd.DataFrame:
+    return backend().load_link_rejections()
+
+
+def load_link_rejections() -> pd.DataFrame:
+    """Active (not cleared) VP rejections of a charge-to-event link."""
+    return _link_rejections(data_version())
+
+
+def load_link_history(transaction_id: int) -> pd.DataFrame:
+    """One charge's event-link audit rows, newest first. Not cached: read when a dialog opens."""
+    return backend().load_link_history(int(transaction_id))
+
+
+@_blocked_when_read_only(_update_refusal)
+def resolve_event_dispute(
+    flag_id: int, verdict: str, actor: str, *, event_id: int | None = None, note: str = ""
+) -> UpdateResult:
+    """Treasurer's verdict on a disputed link: 'restore', 'relink' (to event_id) or 'leave'."""
+    result = backend().resolve_event_dispute(flag_id, verdict, actor, event_id=event_id, note=note)
     if result.updated:
         invalidate()
     return result

@@ -166,6 +166,10 @@ CREATE TABLE IF NOT EXISTS transaction_flags (
     resolved_at            TEXT,
     resolved_by            TEXT,
     resolution_note        TEXT,
+    -- 'committee' = "This isn't ours"; 'event_link' = a VP disputed which event a
+    -- charge was linked to (event_id is the event the disputed link pointed to).
+    kind                   TEXT NOT NULL DEFAULT 'committee',
+    event_id               INTEGER,
     FOREIGN KEY (transaction_id) REFERENCES transactions (transactionid)
 );
 
@@ -382,6 +386,19 @@ CREATE TABLE IF NOT EXISTS event_links (
     confirmed_at   TEXT
 );
 
+-- A VP's "not this event" on a charge. A rejected (not cleared) pair is never
+-- re-created by the rule-based linker, so a dispute stays settled.
+CREATE TABLE IF NOT EXISTS event_link_rejections (
+    transaction_id INTEGER NOT NULL,
+    event_id       INTEGER NOT NULL,
+    rejected_by    TEXT,
+    reason         TEXT,
+    rejected_at    TEXT DEFAULT CURRENT_TIMESTAMP,
+    cleared_at     TEXT,
+    cleared_by     TEXT,
+    PRIMARY KEY (transaction_id, event_id)
+);
+
 -- Module M22: VP/officer -> committee assignment, for the committee-scoped
 -- portal (`views/Officer.py`). Keyed by email so a signed-in Google identity
 -- (Streamlit's native OIDC, not Supabase Auth -- see migrations/002 for why)
@@ -558,6 +575,10 @@ class SqliteBackend(Backend):
                 ("confirmed_by", "TEXT"),
                 ("confirmed_at", "TEXT"),
             ],
+            "transaction_flags": [
+                ("kind", "TEXT NOT NULL DEFAULT 'committee'"),
+                ("event_id", "INTEGER"),
+            ],
             "planned_events": [
                 ("start_time", "TEXT"),
                 ("end_time", "TEXT"),
@@ -575,6 +596,11 @@ class SqliteBackend(Backend):
             for name, definition in columns:
                 if name not in existing:
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+        # Event-link disputes made before flags had a kind: recognise them by their note.
+        connection.execute(
+            "UPDATE transaction_flags SET kind = 'event_link' "
+            "WHERE kind = 'committee' AND note LIKE 'Disputed link to %'"
+        )
 
     # --- Period locking (M10) ------------------------------------------------
 
@@ -1713,8 +1739,11 @@ class SqliteBackend(Backend):
             result.error = str(exc)
         return result
 
-    def unlink_transaction_from_event(self, transaction_id: int, actor: str) -> UpdateResult:
+    def unlink_transaction_from_event(
+        self, transaction_id: int, actor: str, reason: str = ""
+    ) -> UpdateResult:
         result = UpdateResult()
+        why = (reason or "").strip()[:200]
         try:
             with self._connect() as connection:
                 before = connection.execute(
@@ -1728,7 +1757,8 @@ class SqliteBackend(Backend):
                 connection.execute("DELETE FROM event_links WHERE transaction_id = ?", (transaction_id,))
                 self._audit(
                     connection, transaction_id=int(transaction_id), action="event_link",
-                    actor=actor, field="event", old_value=before["title"], new_value=None,
+                    actor=actor, field="event", old_value=before["title"],
+                    new_value=f"unlinked: {why}" if why else None,
                 )
                 connection.commit()
             result.updated = 1
@@ -1752,11 +1782,14 @@ class SqliteBackend(Backend):
                     cursor = connection.execute(
                         "INSERT INTO event_links (transaction_id, event_id, linked_by, status, confidence, reason) "
                         "SELECT ?, ?, ?, 'inferred', ?, ? WHERE EXISTS (SELECT 1 FROM events WHERE event_id = ?) "
+                        "AND NOT EXISTS (SELECT 1 FROM event_link_rejections "
+                        "WHERE transaction_id = ? AND event_id = ? AND cleared_at IS NULL) "
                         "ON CONFLICT(transaction_id) DO NOTHING",
                         (
                             int(link["transaction_id"]), int(link["event_id"]), actor,
                             None if link.get("confidence") is None else float(link["confidence"]),
                             link.get("reason"), int(link["event_id"]),
+                            int(link["transaction_id"]), int(link["event_id"]),
                         ),
                     )
                     if cursor.rowcount:
@@ -1778,7 +1811,7 @@ class SqliteBackend(Backend):
     ) -> sqlite3.Row | None:
         """The link joined to its event and charge, if it exists and (for a VP) the charge is on their lines."""
         row = connection.execute(
-            "SELECT l.transaction_id, l.status, e.title, e.event_date, t.budget_category "
+            "SELECT l.transaction_id, l.event_id, l.status, e.title, e.event_date, t.budget_category "
             "FROM event_links l JOIN events e USING (event_id) "
             "JOIN transactions t ON t.transactionid = l.transaction_id WHERE l.transaction_id = ?",
             (int(transaction_id),),
@@ -1798,6 +1831,7 @@ class SqliteBackend(Backend):
         """
         result = UpdateResult()
         allowed = None if allowed_committee_ids is None else {int(i) for i in allowed_committee_ids}
+        confirmed_total = 0.0
         try:
             with self._connect() as connection:
                 for transaction_id in transaction_ids:
@@ -1818,7 +1852,17 @@ class SqliteBackend(Backend):
                         field="event", old_value="inferred",
                         new_value=f"confirmed: {row['title']} ({row['event_date']})",
                     )
+                    amount = connection.execute(
+                        "SELECT amount FROM transactions WHERE transactionid = ?", (int(transaction_id),)
+                    ).fetchone()
+                    confirmed_total += abs(float(amount["amount"] or 0)) if amount else 0.0
                     result.updated += 1
+                if len(transaction_ids) > 1 and result.updated:
+                    self._audit(
+                        connection, transaction_id=None, action="event_link", actor=actor,
+                        field="bulk confirm", old_value=None,
+                        new_value=f"bulk confirm: {result.updated} links, ${confirmed_total:,.2f}",
+                    )
                 connection.commit()
         except sqlite3.Error as exc:
             result.error = f"{type(exc).__name__}: {exc}"
@@ -1845,6 +1889,13 @@ class SqliteBackend(Backend):
                     result.error = "That charge is not linked to one of your committee's events."
                     return result
                 connection.execute("DELETE FROM event_links WHERE transaction_id = ?", (int(transaction_id),))
+                connection.execute(
+                    "INSERT INTO event_link_rejections (transaction_id, event_id, rejected_by, reason) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT(transaction_id, event_id) DO UPDATE SET "
+                    "rejected_by = excluded.rejected_by, reason = excluded.reason, "
+                    "rejected_at = CURRENT_TIMESTAMP, cleared_at = NULL, cleared_by = NULL",
+                    (int(transaction_id), int(row["event_id"]), actor, cleaned),
+                )
                 self._audit(
                     connection, transaction_id=int(transaction_id), action="event_link", actor=actor,
                     field="event", old_value=f"{row['title']} ({row['event_date']})", new_value="disputed",
@@ -1856,14 +1907,125 @@ class SqliteBackend(Backend):
                 ).fetchone()
                 if not open_flag:
                     connection.execute(
-                        "INSERT INTO transaction_flags (transaction_id, booked_to_committee_id, flagged_by, note) "
-                        "VALUES (?, ?, ?, ?)",
-                        (int(transaction_id), int(row["budget_category"]), actor, flag_note),
+                        "INSERT INTO transaction_flags "
+                        "(transaction_id, booked_to_committee_id, flagged_by, note, kind, event_id) "
+                        "VALUES (?, ?, ?, ?, 'event_link', ?)",
+                        (int(transaction_id), int(row["budget_category"]), actor, flag_note, int(row["event_id"])),
                     )
                     self._audit(
                         connection, transaction_id=int(transaction_id), action="flag", actor=actor,
                         field="disputed event link", new_value=flag_note[:120],
                     )
+                connection.commit()
+            result.updated = 1
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    def load_link_rejections(self) -> pd.DataFrame:
+        return self._read(
+            "SELECT transaction_id, event_id, rejected_by, reason, rejected_at "
+            "FROM event_link_rejections WHERE cleared_at IS NULL ORDER BY rejected_at"
+        )
+
+    def load_link_history(self, transaction_id: int) -> pd.DataFrame:
+        """That charge's event-link audit rows, newest first (who, when, what)."""
+        return self._read(
+            "SELECT changed_at, actor, field, old_value, new_value FROM transaction_audit "
+            "WHERE transaction_id = ? AND action = 'event_link' ORDER BY audit_id DESC",
+            (int(transaction_id),),
+        )
+
+    def resolve_event_dispute(
+        self, flag_id: int, verdict: str, actor: str, *, event_id: int | None = None, note: str = ""
+    ) -> UpdateResult:
+        """
+        The treasurer's answer to a disputed event link.
+
+        "restore": confirmed link back to the flag's event, rejection cleared.
+        "relink": confirmed link to `event_id`; the old pair stays rejected.
+        "leave": no link; the rejection stays. The flag closes either way.
+        """
+        result = UpdateResult()
+        if verdict not in ("restore", "relink", "leave"):
+            result.error = f"Unknown verdict {verdict!r}."
+            return result
+        reply = (note or "").strip() or None
+        default_reply = {
+            "restore": "Link restored.", "relink": "Linked to another event.", "leave": "Left unlinked.",
+        }
+        try:
+            with self._connect() as connection:
+                flag = connection.execute(
+                    "SELECT status, transaction_id, kind, event_id FROM transaction_flags WHERE flag_id = ?",
+                    (int(flag_id),),
+                ).fetchone()
+                if flag is None:
+                    result.error = f"Flag {flag_id} does not exist."
+                    return result
+                if flag["kind"] != "event_link":
+                    result.error = "That flag is not a disputed event link."
+                    return result
+                if flag["status"] != flags_domain.OPEN:
+                    result.unchanged = 1
+                    return result
+                transaction_id = int(flag["transaction_id"])
+                target = None
+                if verdict == "restore":
+                    target = flag["event_id"]
+                    if target is None:
+                        result.error = "That dispute does not record which event it pointed to."
+                        return result
+                elif verdict == "relink":
+                    target = event_id
+                    if target is None:
+                        result.error = "Choose the event to link it to."
+                        return result
+                if target is not None:
+                    event = connection.execute(
+                        "SELECT title, event_date FROM events WHERE event_id = ?", (int(target),)
+                    ).fetchone()
+                    if event is None:
+                        result.error = "That event does not exist."
+                        return result
+                    before = connection.execute(
+                        "SELECT e.title FROM event_links l JOIN events e USING (event_id) "
+                        "WHERE l.transaction_id = ?", (transaction_id,),
+                    ).fetchone()
+                    connection.execute(
+                        "INSERT INTO event_links (transaction_id, event_id, linked_by, status, confirmed_by, "
+                        "confirmed_at) VALUES (?, ?, ?, 'confirmed', ?, CURRENT_TIMESTAMP) "
+                        "ON CONFLICT(transaction_id) DO UPDATE SET event_id = excluded.event_id, "
+                        "linked_by = excluded.linked_by, linked_at = CURRENT_TIMESTAMP, status = 'confirmed', "
+                        "confidence = NULL, reason = NULL, confirmed_by = excluded.confirmed_by, "
+                        "confirmed_at = CURRENT_TIMESTAMP",
+                        (transaction_id, int(target), actor, actor),
+                    )
+                    self._audit(
+                        connection, transaction_id=transaction_id, action="event_link", actor=actor,
+                        field="event", old_value=before["title"] if before else "disputed",
+                        new_value=f"{verdict}: {event['title']} ({event['event_date']})",
+                    )
+                else:
+                    self._audit(
+                        connection, transaction_id=transaction_id, action="event_link", actor=actor,
+                        field="event", old_value="disputed", new_value="left unlinked",
+                    )
+                if verdict == "restore":
+                    connection.execute(
+                        "UPDATE event_link_rejections SET cleared_at = CURRENT_TIMESTAMP, cleared_by = ? "
+                        "WHERE transaction_id = ? AND event_id = ? AND cleared_at IS NULL",
+                        (actor, transaction_id, int(target)),
+                    )
+                connection.execute(
+                    "UPDATE transaction_flags SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP, "
+                    "resolved_by = ?, resolution_note = ? WHERE flag_id = ? AND status = 'open'",
+                    (actor, reply or default_reply[verdict], int(flag_id)),
+                )
+                self._audit(
+                    connection, transaction_id=transaction_id, action="flag_resolved", actor=actor,
+                    field=f"flag {flag_id}", old_value=flags_domain.OPEN, new_value=f"resolved ({verdict})",
+                )
                 connection.commit()
             result.updated = 1
         except sqlite3.Error as exc:

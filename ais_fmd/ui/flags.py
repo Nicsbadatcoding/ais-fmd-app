@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
+from streamlit.errors import StreamlitAPIException
 
 from ais_fmd import auth
 from ais_fmd.config.categories import (
@@ -32,6 +33,7 @@ from ais_fmd.domain import flags as flags_domain
 from ais_fmd.domain.details import tidy
 from ais_fmd.domain.money import format_currency
 from ais_fmd.ui import inbox, shell
+from ais_fmd.ui import txn_display as show
 
 _NONCE = "_flag_form_nonce"
 _FLASH = "_flag_flash"
@@ -231,14 +233,26 @@ def treasurer_panel(transactions: pd.DataFrame, actor: str, *, inline: bool = Fa
         if count == 0:
             shell.say("No VP has an open flag. Nothing to review here.", caption=True)
         else:
-            shell.say(
-                "A VP says these charges belong to a different committee. Nothing has "
-                "changed yet. Decide each one: keep it where it is, or move it -- and "
-                "the booking changes right here, with the flag closed to match.",
-                caption=True,
+            is_link = (
+                open_flags["kind"].eq("event_link") if "kind" in open_flags.columns
+                else pd.Series(False, index=open_flags.index)
             )
-            detailed = flags_domain.with_charges(open_flags, transactions)
-            for _, row in detailed.iterrows():
+            disputes = flags_domain.with_charges(open_flags[is_link], transactions)
+            if not disputes.empty:
+                # Oldest first: the one that has waited longest is on top.
+                disputes = disputes.sort_values("flagged_at", kind="stable")
+                events = _events_or_empty()
+                for _, row in disputes.iterrows():
+                    _event_dispute_card(row, events, actor)
+            committee_flags = flags_domain.with_charges(open_flags[~is_link], transactions)
+            if not committee_flags.empty:
+                shell.say(
+                    "A VP says these charges belong to a different committee. Nothing has "
+                    "changed yet. Decide each one: keep it where it is, or move it -- and "
+                    "the booking changes right here, with the flag closed to match.",
+                    caption=True,
+                )
+            for _, row in committee_flags.iterrows():
                 _treasurer_decision(row, actor)
 
         closed = flags[flags["status"] != flags_domain.OPEN] if not flags.empty else flags
@@ -258,6 +272,134 @@ def treasurer_panel(transactions: pd.DataFrame, actor: str, *, inline: bool = Fa
                 ),
                 column_config={"Amount": st.column_config.NumberColumn(format="dollar")},
             )
+
+
+# --- Disputed event links ---------------------------------------------------------
+
+LINK_WINDOW_DAYS = 30
+
+
+def _events_or_empty() -> pd.DataFrame:
+    try:
+        return repo.load_events()
+    except Exception:  # noqa: BLE001 - events not stored on this deployment
+        return pd.DataFrame()
+
+
+def _long_day(value: object) -> str:
+    stamp = pd.Timestamp(value)
+    return f"{stamp:%a %b} {stamp.day}"
+
+
+def _age(value: object) -> str:
+    try:
+        days = (pd.Timestamp.today().normalize() - pd.Timestamp(value).normalize()).days
+    except (TypeError, ValueError):
+        return ""
+    if days <= 0:
+        return "today"
+    return "1 day ago" if days == 1 else f"{days} days ago"
+
+
+def _vp_reason(note: object) -> str:
+    """The VP's own words: the note minus the 'Disputed link to X (date): ' lead-in."""
+    text = str(note or "")
+    if text.startswith("Disputed link to ") and "): " in text:
+        return text.split("): ", 1)[1]
+    return text
+
+
+def _other_events(row: pd.Series, events: pd.DataFrame) -> dict[int, str]:
+    """The committee's events within 30 days of the charge, other than the disputed one."""
+    if events.empty or pd.isna(row.get("transaction_date")):
+        return {}
+    committee = row.get("booked_to_committee_id")
+    day = pd.Timestamp(row["transaction_date"]).normalize()
+    dates = pd.to_datetime(events["event_date"], errors="coerce")
+    near = events[(dates - day).abs() <= pd.Timedelta(days=LINK_WINDOW_DAYS)]
+    if pd.notna(committee):
+        near = near[near["committee_id"].eq(committee).fillna(False)]
+    disputed = row.get("event_id")
+    if pd.notna(disputed):
+        near = near[near["event_id"] != disputed]
+    near = near.assign(_day=pd.to_datetime(near["event_date"])).sort_values("_day")
+    return {int(r["event_id"]): f"{_long_day(r['_day'])} · {r['title']}" for _, r in near.iterrows()}
+
+
+def _open_in_charges(row: pd.Series) -> None:
+    day = pd.Timestamp(row["transaction_date"])
+    st.session_state["charges_month"] = (int(day.year), int(day.month))
+    st.session_state["charges_selected"] = int(row["transaction_id"])
+    st.session_state["events_hub"] = "Charges"
+    try:
+        st.switch_page("ais_fmd/views/EventsHub.py")
+    except StreamlitAPIException:
+        shell.notify("info", "Open Events, then Charges, to see this charge.")
+
+
+def _event_dispute_card(row: pd.Series, events: pd.DataFrame, actor: str) -> None:
+    """A VP said a charge is not for the event it was linked to. The treasurer decides."""
+    flag_id = int(row["flag_id"])
+    event_id = None if pd.isna(row.get("event_id")) else int(row["event_id"])
+    title = None
+    if event_id is not None and not events.empty:
+        match = events[events["event_id"] == event_id]
+        if not match.empty:
+            title = f"{match.iloc[0]['title']} ({_long_day(match.iloc[0]['event_date'])})"
+    pointed = title or "an event"
+    others = _other_events(row, events)
+    read_only = auth.current_user().read_only
+    has_charge = pd.notna(row.get("amount"))
+
+    with st.container(border=True):
+        st.markdown("**Disputed event link**")
+        if has_charge:
+            st.markdown(
+                f"**{show.merchant(row['details'])}** · {format_currency(abs(float(row['amount'])))} · "
+                f"{_long_day(row['transaction_date'])}"
+            )
+        st.caption(f"It was linked to {pointed}.")
+        shell.say(f"> {_vp_reason(row['note'])}")
+        st.caption(f"{row['flagged_by']} · {_age(row['flagged_at'])}")
+
+        reply = st.text_input(
+            "Reply to the VP (optional)", key=f"dispute_reply_{flag_id}",
+            max_chars=flags_domain.MAX_NOTE_LENGTH,
+        )
+        other = st.selectbox(
+            "Link to another event", list(others), index=None, format_func=others.get,
+            placeholder="Events of this committee within 30 days" if others else "No other event within 30 days",
+            key=f"dispute_other_{flag_id}", disabled=not others,
+        )
+        restore_col, relink_col, leave_col, open_col = st.columns(4)
+        verdict = None
+        if restore_col.button(
+            "Restore the link", key=f"dispute_restore_{flag_id}", disabled=read_only or event_id is None
+        ):
+            verdict = "restore"
+        if relink_col.button(
+            "Link to another event", key=f"dispute_relink_{flag_id}", disabled=read_only or other is None
+        ):
+            verdict = "relink"
+        if leave_col.button("Leave it unlinked", key=f"dispute_leave_{flag_id}", disabled=read_only):
+            verdict = "leave"
+        if has_charge and open_col.button("Open in Charges", key=f"dispute_open_{flag_id}"):
+            _open_in_charges(row)
+
+        if verdict is None:
+            return
+        result = repo.resolve_event_dispute(
+            flag_id, verdict, actor, event_id=other if verdict == "relink" else None, note=reply
+        )
+        if result.error:
+            shell.error_state("Could not apply that decision", result.error)
+        else:
+            st.session_state[_FLASH] = {
+                "restore": f"Link restored to {pointed}. The dispute is closed.",
+                "relink": "Linked to the other event. The dispute is closed.",
+                "leave": "Left unlinked. The dispute is closed and that match will not be suggested again.",
+            }[verdict]
+            st.rerun()
 
 
 def _treasurer_decision(row: pd.Series, actor: str) -> None:

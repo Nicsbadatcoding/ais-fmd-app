@@ -103,7 +103,7 @@ with tab_budgets:
                         )
                         spent_here = float(spent_by_name.get(committee_name(committee_id), 0.0) or 0.0)
                         last_here = previous.get(committee_id)
-                        note = f"Spent so far ${spent_here:,.0f}"
+                        note = f"Spent ${spent_here:,.0f}"
                         if last_here is not None:
                             note += f" · last term ${float(last_here):,.0f}"
                         shell.say(note, caption=True)

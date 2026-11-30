@@ -150,7 +150,12 @@ _summary_strip(
 )
 
 # Static labels: a count in a tab label would reset the open tab whenever it changed.
-tab_uncat, tab_disputes, tab_ai = st.tabs(["Uncategorized", "Disputed by VPs", "AI check flags"])
+# Open on the disputes when there are some, but only on the first arrival in a session:
+# the choice is remembered so later runs pass the same default and never fight the user's tab.
+_first_tab = st.session_state.setdefault("_queue_first_tab", "Disputed by VPs" if open_disputes else "Uncategorized")
+tab_uncat, tab_disputes, tab_ai = st.tabs(
+    ["Uncategorized", "Disputed by VPs", "AI check flags"], default=_first_tab
+)
 
 with tab_disputes:
     # Charges a VP has disputed. The panel lives in ui/flags.py.

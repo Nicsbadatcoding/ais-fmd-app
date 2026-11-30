@@ -222,7 +222,8 @@ def test_recommendations_land_in_the_window_on_the_usual_weekday():
     assert (gbms[1].event_date - SPRING_27_WEEK0).days // 7 == 3
     assert gbms[0].start_time == "18:30" and gbms[0].expected_attendance == 45
     assert [r.event_date for r in recs] == sorted(r.event_date for r in recs)
-    assert "6:30 PM" in gbms[0].reason and "week 2" in gbms[0].reason or "week 3" in gbms[0].reason and "Wednesday" in gbms[0].reason
+    assert "week" not in gbms[0].reason.lower()                       # no "week N" jargon
+    assert gbms[0].when_text.startswith("usually Wednesdays around 6:30 PM")
 
 
 def test_one_off_old_kinds_are_left_out_but_recent_ones_stay():
@@ -234,7 +235,7 @@ def test_one_off_old_kinds_are_left_out_but_recent_ones_stay():
     w.event("Mixer", at("Fall 2026", 2, 3))                     # once, the latest semester
     profiles = w.profiles()
     assert {r.kind for r in er.recommend(profiles, "Spring 2027", SPRING_27)} == {"Bar golf"}
-    both = er.recommend(profiles, "Spring 2027", SPRING_27, include_one_offs=True)
+    both = er.recommend(profiles, "Spring 2027", SPRING_27, include_one_offs=True, any_season=True)
     assert {r.kind for r in both} == {"Bar golf", "Mixer"}      # the old one-off is still too old
     mixer = next(r for r in both if r.kind == "Mixer")
     golf = next(r for r in both if r.kind == "Bar golf")
@@ -257,7 +258,7 @@ def test_dismissed_and_already_picked_keys_are_excluded():
     recs = er.recommend(profiles, "Spring 2027", SPRING_27, planned=planned,
                         dismissed={"5|Spring 2027|GBM|2"})
     assert not [r for r in recs if r.kind == "GBM"]
-    assert any(r.kind == "Tailgate" for r in recs)
+    assert any(r.kind == "Tailgate" for r in er.recommend(profiles, "Spring 2027", SPRING_27, any_season=True))
 
 
 def test_suggestions_avoid_planned_days_and_club_events():
@@ -269,7 +270,8 @@ def test_suggestions_avoid_planned_days_and_club_events():
     moved = er.recommend(profiles, "Spring 2027", SPRING_27, planned=planned, club_events=club)
     assert moved[0].event_date != first
     assert moved[0].event_date != first + timedelta(days=1)
-    assert abs((moved[0].event_date - first).days) <= 3
+    assert moved[0].event_date.weekday() == first.weekday()          # moved a week, not a day
+    assert abs((moved[0].event_date - first).days) == 7
     assert len({r.event_date for r in moved}) == len(moved)
 
 
@@ -414,16 +416,219 @@ def test_thin_coverage_is_named_and_uses_each_costed_events_own_attendance():
     gbm = by_kind(w.profiles(), "GBM")
     assert gbm.occurrences == 12 and gbm.costed_events == 2
     assert gbm.costed_share == pytest.approx(2 / 12, abs=0.001)
-    assert gbm.cost_basis == "average of 2 costed events"
+    assert gbm.cost_basis == "average of 2 events with spending"
     assert gbm.fixed_cost == 0
     assert gbm.per_head_cost == pytest.approx((40 / 10 + 40 / 20) / 2)      # not 80 / median 100
     assert gbm.median_attendance == 100
-    reason = er.recommend([gbm], "Spring 2027", SPRING_27)[0].reason
-    assert "2 of 12" in reason
+    reason = er.recommend([gbm], "Spring 2027", SPRING_27, any_season=True)[0].reason
+    assert "2 of 12" in reason and "may be low" in reason and "floor" not in reason and "costed" not in reason
 
     covered = World()
     for i in range(2):
         e = covered.event("GBM", at("Fall 2026", i), attendance=40)
         covered.spend(e, 80)
-    assert by_kind(covered.profiles(), "GBM").cost_basis == "average"
+    assert by_kind(covered.profiles(), "GBM").cost_basis.startswith("average, rough per-head")   # only 2 headcounts
     assert by_kind(covered.profiles(), "GBM").costed_share == 1.0
+
+
+# --- trust signals (council #3, #4) ---------------------------------------------
+
+def _costed_world(kind="GBM", costs=(100, 120, 140, 160, 180), att=50, semesters=("Fall 2025", "Spring 2026", "Fall 2026")):
+    w = World()
+    for i, cost in enumerate(costs):
+        e = w.event(kind, at(semesters[i % len(semesters)], 1 + i // len(semesters)), attendance=att + i)
+        w.spend(e, cost)
+    return w
+
+
+def test_cost_range_is_the_middle_half_and_small_samples_use_min_max():
+    gbm = by_kind(_costed_world().profiles(), "GBM")
+    assert (gbm.cost_low, gbm.cost_high) == (120, 160)
+    assert gbm.headcount_events == 5
+    two = by_kind(_costed_world(costs=(100, 300)).profiles(), "GBM")
+    assert (two.cost_low, two.cost_high) == (100, 300)
+    none = by_kind(gbm_world().profiles(), "GBM")
+    assert none.cost_low is None and none.cost_high is None and none.cost_level == "none"
+
+
+def test_cost_level_and_check_reason():
+    solid = by_kind(_costed_world().profiles(), "GBM")
+    assert solid.cost_level == "solid" and solid.check_reason is None
+
+    one = World()
+    e = one.event("Brunch", at("Fall 2025", 2), attendance=40)
+    one.spend(e, 760)
+    brunch = by_kind(one.profiles(), "Brunch")
+    assert brunch.check_reason == "Based on one payment of $760 that may cover more than this event."
+    assert brunch.cost_level == "rough"
+
+    lump = World()
+    for i, cost in enumerate((20, 30, 25, 900)):         # one charge is nearly everything
+        e = lump.event("Formal", at("Fall 2025", i + 1), attendance=40)
+        lump.spend(e, cost)
+    formal = by_kind(lump.profiles(), "Formal")
+    assert "$900" in formal.check_reason and formal.cost_level == "rough"
+
+
+def test_per_head_far_from_the_committees_norm_is_flagged():
+    w = World()
+    for kind, cost in (("GBM", 100), ("Mixer", 110), ("Bar golf", 120), ("Formal", 5000)):
+        for i in range(4):
+            e = w.event(kind, at("Fall 2025", i + 1), attendance=50)
+            w.spend(e, cost)
+    profiles = w.profiles()
+    assert by_kind(profiles, "Formal").check_reason and "a person" in by_kind(profiles, "Formal").check_reason
+    assert by_kind(profiles, "GBM").check_reason is None
+
+
+def test_happens_level():
+    assert by_kind(_costed_world().profiles(), "GBM").happens_level == "reliable"
+    w = World()
+    w.event("Mixer", at("Fall 2025", 2))
+    w.event("Mixer", at("Fall 2026", 2))
+    assert by_kind(w.profiles(), "Mixer").happens_level == "occasional"
+    w.event("Redneck Wedding", at("Fall 2025", 6, 4))
+    assert by_kind(w.profiles(), "Redneck Wedding").happens_level == "rare"
+
+
+def test_thin_per_head_prefers_a_fixed_median_cost_with_one_headcount():
+    w = World()
+    a = w.event("GBM", at("Fall 2025", 1), attendance=40)
+    b = w.event("GBM", at("Fall 2025", 2))
+    c = w.event("GBM", at("Fall 2025", 3))
+    for e, cost in ((a, 100), (b, 300), (c, 200)):
+        w.spend(e, cost)
+    gbm = by_kind(w.profiles(), "GBM")
+    assert gbm.headcount_events == 1 and gbm.per_head_cost == 0 and gbm.fixed_cost == 200
+
+    two = World()
+    for i, (att, cost) in enumerate(((40, 120), (60, 150))):
+        e = two.event("GBM", at("Fall 2025", i + 1), attendance=att)
+        two.spend(e, cost)
+    gbm2 = by_kind(two.profiles(), "GBM")
+    assert gbm2.headcount_events == 2 and gbm2.per_head_cost > 0 and "rough per-head" in gbm2.cost_basis
+    assert "per-person rate is rough" in er.recommend([gbm2], "Fall 2027", (date(2027, 8, 23), date(2027, 12, 10)))[0].reason
+
+
+def test_when_text_is_plain_and_only_quotes_an_agreed_time():
+    gbm = by_kind(gbm_world().profiles(), "GBM")
+    assert gbm.when_text == "usually Wednesdays around 6:30 PM, about 2 a semester"
+    assert "week" not in gbm.when_text.lower()
+
+    w = World()
+    for i, start in enumerate(("18:30", "11:00", "21:30")):           # no agreement
+        w.event("Mixer", at("Fall 2025", i + 1), start=start)
+    assert " around " not in by_kind(w.profiles(), "Mixer").when_text
+
+    one = World()
+    one.event("Bonfire", date(2025, 10, 18), start="19:00")
+    assert by_kind(one.profiles(), "Bonfire").when_text == "usually a Saturday in mid-October around 7:00 PM"
+
+    once = World()
+    for sem, day in (("Fall 2025", date(2025, 9, 3)), ("Fall 2026", date(2026, 9, 2))):
+        once.event("Mixer", day, start="19:00")
+    assert by_kind(once.profiles(), "Mixer").when_text == "once a semester, usually early September around 7:00 PM"
+
+
+def test_seasons_and_out_of_season_kinds_are_not_suggested():
+    w = World()
+    for yr, sem in ((2025, "Fall 2025"), (2026, "Fall 2026")):
+        w.event("Halloween Party", date(yr, 10, 29))
+        w.event("Halloween Party", date(yr, 10, 24))
+    party = by_kind(w.profiles(), "Halloween Party")
+    assert party.seasons == ("Fall",)
+    assert er.recommend([party], "Spring 2027", SPRING_27) == []
+    assert er.recommend([party], "Spring 2027", SPRING_27, any_season=True)
+    assert er.recommend([party], "Fall 2027", (date(2027, 8, 23), date(2027, 12, 10)))
+
+
+def test_clashes_move_a_week_then_a_day_and_when_text_never_lies_about_the_weekday():
+    profiles = [p for p in gbm_world().profiles() if p.kind == "GBM"]
+    plain = er.recommend(profiles, "Spring 2027", SPRING_27)
+    first = plain[0].event_date
+    # Every Wednesday-ish slot inside the window is taken, so only a day shift is left.
+    wednesdays = [first + timedelta(days=7 * k) for k in range(-3, 20)]
+    busy = pd.DataFrame({"event_date": [d.isoformat() for d in wednesdays
+                                        if SPRING_27[0] <= d <= SPRING_27[1] and abs((d - first).days) <= 14]})
+    moved = er.recommend(profiles, "Spring 2027", SPRING_27, planned=busy)
+    shifted = [r for r in moved if r.event_date.weekday() != 2]
+    assert shifted, "expected at least one day-shifted suggestion"
+    for r in shifted:
+        assert "Wednesday" not in r.when_text and "Wednesday" not in r.reason
+    for r in moved:
+        if r.event_date.weekday() == 2:
+            assert "Wednesdays" in r.when_text
+
+
+def test_location_is_never_nan_none_or_empty():
+    w = World()
+    for i, loc in enumerate((float("nan"), "None", "", "nan", None)):
+        w.event("GBM", at("Fall 2025", i + 1), location=loc)
+    gbm = by_kind(w.profiles(), "GBM")
+    assert gbm.typical_location is None
+    assert er.recommend([gbm], "Fall 2027", (date(2027, 8, 23), date(2027, 12, 10)))[0].location is None
+
+
+def test_reason_is_plain_language():
+    gbm = by_kind(_costed_world().profiles(), "GBM")
+    reason = er.recommend([gbm], "Spring 2027", SPRING_27)[0].reason
+    assert reason.startswith("Held 5 times over 3 semesters.")
+    assert "Cost from 5 past GBMs (all had a headcount): usually $120\u2013$160." in reason
+    for word in ("costed", "floor", "week "):
+        assert word not in reason
+    small = by_kind(_costed_world(costs=(100, 200)).profiles(), "GBM")
+    assert "a rough guess" in er.recommend([small], "Spring 2027", SPRING_27)[0].reason
+    none = by_kind(gbm_world().profiles(), "GBM")
+    assert "No spending is linked" in er.recommend([none], "Spring 2027", SPRING_27)[0].reason
+
+
+def test_budget_total_leaves_out_unknown_and_suspect_costs():
+    solid = by_kind(_costed_world().profiles(), "GBM")
+    unknown = by_kind(gbm_world().profiles(), "GBM")
+    recs = er.recommend([solid], "Spring 2027", SPRING_27)
+    recs += [replace_key(r, "u") for r in er.recommend([unknown], "Spring 2027", SPRING_27)]
+    assert any(r.excluded_from_total for r in recs) and any(not r.excluded_from_total for r in recs)
+    fit = er.fit_to_budget(recs, 100000)
+    counted = [r for r in fit.recommendations if not r.excluded_from_total]
+    assert fit.not_counted == len(recs) - len(counted) > 0
+    assert fit.suggested == pytest.approx(sum(r.estimated_cost for r in counted))
+    assert all(r.within_budget for r in fit.recommendations if r.excluded_from_total)
+    assert er.fit_to_budget(recs, None).not_counted == fit.not_counted
+
+
+def replace_key(rec, tag):
+    from dataclasses import replace
+    return replace(rec, key=rec.key + tag)
+
+
+def test_rare_and_check_cards_rank_lower():
+    def first_priority(profile):
+        return er.recommend([profile], "Fall 2027", (date(2027, 8, 23), date(2027, 12, 10)), include_one_offs=True)[0].priority
+
+    base = by_kind(_costed_world().profiles(), "GBM")
+    from dataclasses import replace
+    assert first_priority(replace(base, check_reason="look")) < first_priority(base)
+    assert first_priority(replace(base, happens_level="rare")) < first_priority(base)
+
+
+def test_evidence_rows_newest_first_max_twelve_with_dollars():
+    w = World()
+    for i in range(15):
+        e = w.event("GBM", date(2026, 1, 7) + timedelta(days=7 * i), attendance=30 + i)
+        if i % 2 == 0:
+            w.spend(e, 50 + i, status="confirmed" if i % 4 == 0 else "inferred", confidence=0.7)
+    gbm = by_kind(w.profiles(), "GBM")
+    rows = gbm.evidence_rows
+    assert len(rows) == 12 and [r[0] for r in rows] == sorted((r[0] for r in rows), reverse=True)
+    day, title, att, linked, confirmed = rows[0]
+    assert title == "GBM" and att is not None
+    assert (linked is None) == (rows[1][3] is not None)               # alternate events are costed
+    costed = next(r for r in rows if r[3] is not None)
+    assert costed[4] in (0.0, costed[3])                             # confirmed never exceeds linked
+
+
+def test_recommendation_properties_are_none_safe():
+    bare = _rec("k", 1, 10, date(2027, 2, 1))
+    assert bare.happens_level is None and bare.cost_level is None and bare.check_reason is None
+    assert bare.cost_low is None and bare.cost_high is None and bare.excluded_from_total is False
+    assert bare.when_text == ""
