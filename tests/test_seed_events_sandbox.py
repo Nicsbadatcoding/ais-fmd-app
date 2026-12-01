@@ -294,3 +294,16 @@ def test_link_rules_read_the_retired_line_from_the_purpose_after_the_fold(world)
     tier1, _ = seed.infer_links(backend)
     eatery = int(backend.fetch_transactions().query("details.str.contains('RANDOM EATERY')", engine="python")["transactionid"].iloc[0])
     assert eatery in {link["transaction_id"] for link in tier1}  # the "Meeting Food" purpose still names a GBM
+
+
+def test_late_reimbursements_link_by_memo_date_or_to_the_latest_event_before(world):
+    backend, sources = world
+    _seed_events(backend, sources)  # GBM 2 on Sep 4 and the bar tab on Sep 12, both Membership
+    _add_charge(backend, "Reimbursement for GBM pizza 9/4", -30.0, "2024-10-30", 5)
+    _add_charge(backend, "ZELLE TO SOMEONE ON 10/31 REF #ABC REIMBURSE", -15.0, "2024-10-31", 5)
+    _add_charge(backend, "ZELLE TO SOMEONE ON 03/01 REF #XYZ REIMBURSE", -15.0, "2025-03-01", 5)  # nothing in 100 days
+    links, dropped = seed.infer_reimbursement_links(backend)
+    titles = backend.fetch_events().set_index("event_id")["title"]
+    found = {round(l["confidence"], 1): titles[l["event_id"]] for l in links}
+    assert found == {0.8: "GBM 2", 0.4: "Bar Tab at Macdintons"}  # memo date wins; batch -> latest before
+    assert dropped == {"no event of that committee in the 100 days before": 1}

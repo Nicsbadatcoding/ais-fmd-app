@@ -574,6 +574,85 @@ def _fits(text: str, table: dict[str, tuple[str, ...]]) -> set[str]:
     return {kind for kind, needles in table.items() if any(_norm(n) in lowered for n in needles if _norm(n))}
 
 
+# --- (c3) tier 3: late reimbursements ---------------------------------------------------
+#
+# Members are paid back by Zelle weeks after an event, often in one batch
+# (2026-12-01: Consulting's gas and lunch for presentations, reimbursed ~10
+# weeks later). Tiers 1 and 2 look 14 days past an event at most, so these
+# stayed loose. Two rules, both on unlinked outflows:
+#   memo date  the memo names a date ("Consulting Final Presentations 11/26",
+#              "lunch 1/31", "for 03/07"): link to that committee's event within
+#              4 days of it, in the 120 days before the payment. Confidence 0.8.
+#   batch      a Zelle / reimbursement with no date: the committee's most recent
+#              event in the 100 days before it, preferring one whose kind the
+#              purpose names (travel -> presentations). Confidence 0.4, "Likely:".
+LATE_WINDOW_DAYS = 100
+MEMO_WINDOW_DAYS = 120
+_MEMO_DATE = re.compile(r"(?<![\d/])(1[0-2]|0?[1-9])/([12]\d|3[01]|0?[1-9])(?![\d/])")
+_REIMBURSE = re.compile(r"reimburs|zelle to|venmo", re.I)
+_PRESENT = re.compile(r"present|midpoint|final", re.I)
+
+
+def infer_reimbursement_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
+    from ais_fmd.domain.event_ownership import charge_committee
+
+    transactions = backend.fetch_transactions()
+    events = backend.fetch_events()
+    linked = set(backend.fetch_event_links()["transaction_id"].astype(int)) if not backend.fetch_event_links().empty else set()
+    events = events.assign(day=pd.to_datetime(events["event_date"], errors="coerce").dt.date).dropna(subset=["day"])
+    dropped = Counter()
+    links = []
+    for txn in transactions.itertuples():
+        amount = pd.to_numeric(txn.amount, errors="coerce")
+        if pd.isna(amount) or amount >= 0 or int(txn.transactionid) in linked or pd.isna(txn.budget_category):
+            continue
+        if int(txn.budget_category) in NOT_EVENT_SPENDING:
+            continue
+        details = str(txn.details or "")
+        purpose = str(txn.purpose or "")
+        if not (_REIMBURSE.search(details) or "reimburs" in purpose.lower()):
+            continue
+        posted = pd.to_datetime(txn.transaction_date, errors="coerce")
+        if pd.isna(posted):
+            continue
+        paid = posted.date()
+        committee = charge_committee(txn.budget_category, txn.purpose)
+        mine = events[pd.to_numeric(events["committee_id"], errors="coerce") == committee]
+        # 1. a date in the memo (skip the bank's own "ON 02/04" posting date)
+        memo = re.sub(r"\bON \d{1,2}/\d{1,2}\b", " ", details, flags=re.I)
+        hit = None
+        for month, day in _MEMO_DATE.findall(memo):
+            for year in (paid.year, paid.year - 1):
+                try:
+                    named = date(year, int(month), int(day))
+                except ValueError:
+                    continue
+                if not (0 <= (paid - named).days <= MEMO_WINDOW_DAYS):
+                    continue
+                near = mine[(mine["day"] >= named - timedelta(days=4)) & (mine["day"] <= named + timedelta(days=4))]
+                if len(near):
+                    hit = (near.iloc[0], 0.8, f"the payment's memo names {int(month)}/{int(day)}, the day of this event")
+                break
+            if hit:
+                break
+        # 2. a batch reimbursement with no usable date
+        if hit is None:
+            before = mine[(mine["day"] < paid) & (mine["day"] >= paid - timedelta(days=LATE_WINDOW_DAYS))]
+            if before.empty:
+                dropped["no event of that committee in the 100 days before"] += 1
+                continue
+            if "travel" in purpose.lower() or _PRESENT.search(details):
+                talks = before[before["title"].str.contains(_PRESENT, na=False)]
+                before = talks if len(talks) else before
+            event = before.sort_values("day").iloc[-1]
+            hit = (event, 0.4, f"Likely: a reimbursement paid {(paid - event['day']).days} days after "
+                               "this event, the committee's latest one before it")
+        event, confidence, reason = hit
+        links.append({"transaction_id": int(txn.transactionid), "event_id": int(event["event_id"]),
+                      "confidence": confidence, "reason": reason})
+    return _without_rejected(backend, links, dict(dropped))
+
+
 def infer_likely_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
     """Tier-2 proposals for charges that still have no link. Run after tier 1 is stored."""
     transactions, events = backend.fetch_transactions(), backend.fetch_events()
@@ -851,6 +930,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"likely links: {stored2.updated} new tier-2 proposals (confidence 0.35-0.5), "
           f"{stored2.unchanged} already linked; dropped {dropped2 or 'none'}")
+    late, dropped3 = infer_reimbursement_links(backend)
+    stored3 = backend.record_inferred_links(late, ACTOR_LINKS)
+    print(f"reimbursed  : {stored3.updated} late reimbursements linked to their event, "
+          f"{stored3.unchanged} already linked; dropped {dropped3 or 'none'}")
     for line in seed_games_and_ideas(backend, sources):
         print(line)
     print_summary(backend)
