@@ -536,6 +536,17 @@ def _per_head_rate(fixed: float, per_head: float, attendance: int | None) -> flo
     return estimate_cost(fixed, per_head, attendance) / attendance
 
 
+def _owned_by(frame: pd.DataFrame, committee_id: int) -> pd.Series:
+    """Which charges are this committee's: by purpose ruling first, then line (event_ownership)."""
+    from .event_ownership import charge_committee
+
+    purposes = frame["purpose"] if "purpose" in frame.columns else pd.Series(None, index=frame.index)
+    return pd.Series(
+        [charge_committee(c, p) == committee_id for c, p in zip(frame["budget_category"], purposes)],
+        index=frame.index,
+    )
+
+
 def _committee_lines(committee_id: int) -> set[int]:
     """Budget lines whose charges belong to this committee, retired lines (Meeting Food...) included."""
     lines = {int(c) for c in budget_ids_for(committee_id)}
@@ -552,10 +563,10 @@ def _event_cost_detail(events: pd.DataFrame, links: pd.DataFrame, transactions: 
     if links is None or links.empty or transactions is None or transactions.empty:
         return {}
     lines = _committee_lines(committee_id)
-    spend = transactions[["transactionid", "amount", "budget_category"]].copy()
+    keep = [c for c in ("transactionid", "amount", "budget_category", "purpose") if c in transactions.columns]
+    spend = transactions[keep].copy()
     spend["amount"] = pd.to_numeric(spend["amount"], errors="coerce")
-    category = pd.to_numeric(spend["budget_category"], errors="coerce")
-    spend = spend[(spend["amount"] < 0) & category.isin(lines)]
+    spend = spend[(spend["amount"] < 0) & _owned_by(spend, committee_id)]
     if spend.empty:
         return {}
     cols = [c for c in ("transaction_id", "event_id", "status", "confidence") if c in links.columns]
@@ -602,8 +613,7 @@ def _line_spend(transactions: pd.DataFrame, committee_id: int, lookup) -> dict[s
         return {}
     spend = transactions[["transaction_date", "amount", "budget_category", "purpose"]].copy()
     spend["amount"] = pd.to_numeric(spend["amount"], errors="coerce")
-    category = pd.to_numeric(spend["budget_category"], errors="coerce")
-    spend = spend[(spend["amount"] < 0) & category.isin(_committee_lines(committee_id))]
+    spend = spend[(spend["amount"] < 0) & _owned_by(spend, committee_id)]
     out: dict[str, dict[str, float]] = {}
     for when, amount, purpose in zip(spend["transaction_date"], spend["amount"], spend["purpose"]):
         day = _to_date(when)

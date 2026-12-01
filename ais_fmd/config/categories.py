@@ -198,6 +198,15 @@ def current_booking(committee_id: int | float | None, purpose: str | None) -> tu
 
 # --- Purposes ----------------------------------------------------------------
 
+# Purposes whose spending belongs to one committee whatever line the charge was
+# booked to. Treasurer ruling 2026-12-01: GBM food is Operations' (the VP
+# Operations holds the Meeting Food card, card_roster.json 9570). Used to say
+# who runs an event and what it costs to plan; stored categories never change.
+PURPOSE_COMMITTEE: dict[str, int] = {
+    "meeting food": 6,
+    "gbm catering": 6,
+}
+
 PURPOSES: tuple[str, ...] = (
     "Dues",
     "Food & Drink",

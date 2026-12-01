@@ -167,7 +167,7 @@ def infer_committee(title: str, audience: str | None, owner: str | None) -> int:
     Which committee's budget an event most likely draws on.
 
     Audience first, because the schedule says it outright for committee events;
-    then the event's name (GBMs are Operations', 2026-12-01); Membership for everything else, including
+    then the event's name; Membership for everything else, including GBMs,
     Passport and Formal (treasurer: every event is Membership's or Consulting's), since the general-body
     socials on these schedules are the Membership VPs' events.
     """
@@ -177,10 +177,6 @@ def infer_committee(title: str, audience: str | None, owner: str | None) -> int:
         return CONSULTING
     if "marketing" in audience_text:
         return MARKETING
-    # GBMs are run by Operations, whose card buys the meeting food (2026-12-01).
-    # "Post-GBM" socials stay with Membership: those are the general-body socials.
-    if re.search(r"(^| )gbm( |$)", title_text) and not re.search(r"post gbm|after gbm|gbm after", title_text):
-        return OPERATIONS
     if "workshop" in audience_text or any(
         word in title_text for word in ("workshop", "networking", "headshot", "mixer", "info session")
     ):

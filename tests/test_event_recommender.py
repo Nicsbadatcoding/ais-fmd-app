@@ -664,14 +664,14 @@ def test_recommendation_properties_are_none_safe():
     assert bare.when_text == ""
 
 
-def _spend_world(purpose="Meeting Food", per_semester=(300, 320, 340)):
+def _spend_world(purpose="Meeting Food", per_semester=(300, 320, 340), committee=MEMBERSHIP):
     """GBMs, two a semester over three semesters; spending only on a purpose, never linked to an event."""
     w = World()
     days = []
     for sem in ("Fall 2025", "Spring 2026", "Fall 2026"):
         days += [(sem, at(sem, 2)), (sem, at(sem, 4))]
     for _sem, day in days:
-        w.event("GBM", day, attendance=50)
+        w.event("GBM", day, attendance=50, committee=committee)
     events, links, _ = w.frames()
     rows = [{"transactionid": 100 + i, "transaction_date": (day + timedelta(days=1)).isoformat(),
              "amount": -2 * per_semester[i], "budget_category": MEMBERSHIP, "purpose": purpose}
@@ -684,8 +684,10 @@ def estimate(profile):
 
 
 def test_line_based_cost_per_event_from_the_kinds_own_purpose():
-    events, links, txns = _spend_world()
-    gbm = by_kind(er.build_profiles(events, links, txns, TERMS, MEMBERSHIP, today=TODAY), "GBM")
+    # Meeting Food is Operations' by the 2026-12-01 ruling (categories.PURPOSE_COMMITTEE),
+    # whatever line it was booked to.
+    events, links, txns = _spend_world(committee=6)
+    gbm = by_kind(er.build_profiles(events, links, txns, TERMS, 6, today=TODAY), "GBM")
     assert gbm.costed_events == 6 and not gbm.free_event
     assert gbm.line_basis and "Meeting Food" in gbm.line_basis and "3 semesters" in gbm.line_basis
     assert 300 <= estimate(gbm) <= 340

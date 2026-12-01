@@ -831,6 +831,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"links       : {stored.updated} new inferred, {stored.unchanged} already linked; "
           f"dropped {dropped or 'none'}")
+    # Who runs each kind of event, from how the linked charges were categorized
+    # (domain/event_ownership.py), before tier 2 matches charges to events by committee.
+    from ais_fmd.domain import event_ownership
+
+    events_now = backend.fetch_events()
+    owners = event_ownership.kind_owners(events_now, backend.fetch_transactions(), backend.fetch_event_links())
+    moved = event_ownership.assign(events_now, owners)
+    changed = moved[moved["committee_id"] != events_now["committee_id"]]
+    if not changed.empty:
+        fields = ("external_key", *backend.EVENT_FIELDS)
+        backend.sync_events([{f: row.get(f) for f in fields} for row in changed.to_dict("records")], ACTOR_EVENTS)
+    print(f"owners      : {len(changed)} events moved to the committee that pays for them; "
+          + ", ".join(f"{k} -> {o.committee_id}" for k, o in sorted(owners.items())))
     likely, dropped2 = infer_likely_links(backend)
     stored2 = backend.record_inferred_links(likely, ACTOR_LINKS)
     if stored2.error:

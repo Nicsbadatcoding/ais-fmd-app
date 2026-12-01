@@ -221,7 +221,7 @@ def _add_charge(backend, details, amount, day, category):
 def test_tier_two_proposes_a_dim_likely_link_and_never_touches_existing_ones(world):
     backend, sources = world
     _seed_events(backend, sources)
-    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/03 RAISING CANES", -50.0, "2024-09-03", 6)  # Operations: GBM food (2026-12-01)
+    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/03 RAISING CANES", -50.0, "2024-09-03", 5)
     tier1, dropped = seed.infer_links(backend)
     assert dropped.get("date and committee only", 0) >= 1  # tier 1 won't defend it
     backend.record_inferred_links(tier1, seed.ACTOR_LINKS)
@@ -249,9 +249,9 @@ def test_tier_two_skips_ledger_rows_and_ties(world):
     assert seed.infer_likely_links(backend)[0] == []
     # a second food event on the same day as GBM 2 ties it: no proposal
     extra = seed.Event(event_date=pd.Timestamp("2024-09-04").date(), title="Coffee Meeting", term_id="FA24",
-                       committee_id=6, source="t")
+                       committee_id=5, source="t")
     backend.sync_events([extra.as_row()], "t")
-    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/04 RAISING CANES", -20.0, "2024-09-04", 6)
+    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/04 RAISING CANES", -20.0, "2024-09-04", 5)
     assert seed.infer_likely_links(backend)[0] == []
 
 
@@ -288,6 +288,9 @@ def test_link_rules_read_the_retired_line_from_the_purpose_after_the_fold(world)
     _seed_events(backend, sources)
     _add_charge(backend, "PURCHASE AUTHORIZED ON 09/03 RANDOM EATERY", -50.0, "2024-09-03", 8)
     seed.fold_retired_lines(backend)
+    # As the seed's ownership step leaves it: GBMs are Operations' (they buy the meeting food).
+    gbm = backend.fetch_events().query("title == 'GBM 2'").to_dict("records")[0]
+    backend.sync_events([{**{f: gbm.get(f) for f in ("external_key", *backend.EVENT_FIELDS)}, "committee_id": 6}], "t")
     tier1, _ = seed.infer_links(backend)
     eatery = int(backend.fetch_transactions().query("details.str.contains('RANDOM EATERY')", engine="python")["transactionid"].iloc[0])
     assert eatery in {link["transaction_id"] for link in tier1}  # the "Meeting Food" purpose still names a GBM
