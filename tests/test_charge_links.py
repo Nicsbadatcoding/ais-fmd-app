@@ -70,7 +70,10 @@ def test_month_helpers():
 
 def test_the_default_month_falls_back_to_the_latest_month_with_data():
     assert cl.default_month(TX, EVENTS, date(2026, 9, 20)) == (2026, 9)
-    assert cl.default_month(TX, EVENTS, date(2026, 12, 1)) == (2026, 10)   # nothing in Dec: the newest before it
+    # nothing in Dec: the newest month with a CHARGE (an October event alone has nothing to confirm)
+    assert cl.default_month(TX, EVENTS, date(2026, 12, 1)) == max(
+        (d.year, d.month) for d in pd.to_datetime(TX["transaction_date"]).dt.date
+    )
 
 
 def test_charges_are_bucketed_into_the_week_of_their_spend_day():
