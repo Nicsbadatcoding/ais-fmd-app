@@ -18,6 +18,8 @@ from ais_fmd.ui import shell, theme
 auth.require(auth.Role.MEMBER)
 
 shell.environment_banner()
+# TRIAL 2026-12-01: design-skills refinements on this page only (theme.refine_css).
+st.markdown(theme.refine_css(), unsafe_allow_html=True)
 shell.page_header(
     "Dues",
     "The organisation's most predictable income line: who has paid, how much is "
@@ -84,10 +86,24 @@ with collected_column, shell.card("dues-collected", order=1):
         shell.say(
             f"{summary.first_payment:%b %d} – {summary.last_payment:%b %d, %Y}", caption=True
         )
+def _plural(count: int, word: str) -> str:
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
+
+
 with paid_column, shell.card("dues-paid", order=1):
     if counts:
         shell.metric(st, "Paid", f"{counts['paid']:,} of {counts['expected']:,}", currency=False)
         shell.say(f"{counts['unpaid']:,} not paid yet", caption=True)
+        # The unmatched count explains this card's figure, so it sits here
+        # rather than floating under the row.
+        if counts["unmatched_payments"]:
+            shell.html(
+                shell.pill(
+                    f"{_plural(counts['unmatched_payments'], 'payment')} "
+                    f"({format_currency(counts['unmatched_amount'])}) not on the roster",
+                    "warn",
+                )
+            )
     else:
         shell.metric(st, "Members paid", f"{summary.unique_payers:,}", currency=False)
         shell.say("No roster to compare against", caption=True)
@@ -98,15 +114,6 @@ with rate_column, shell.card("dues-rate", order=1):
     else:
         shell.metric(st, "Collection rate", "—", currency=False)
         shell.say(f"Needs the {selected} roster", caption=True)
-
-notes = []
-if counts and counts["unmatched_payments"]:
-    notes.append(
-        f"{counts['unmatched_payments']} payment(s) totalling "
-        f"{format_currency(counts['unmatched_amount'])} could not be matched to anyone on the roster."
-    )
-if notes:
-    shell.say(" ".join(notes), caption=True)
 
 if identity.can(auth.Role.TREASURER):
     if has_roster:
@@ -128,11 +135,10 @@ prices = dues_checks.prices_for(bundle.terms, selected)
 st.markdown('<hr class="ais-rule" />', unsafe_allow_html=True)
 if prices is None or not prices.configured:
     shell.heading("Payments to check")
-    shell.say(
-        f"No price dates set for {selected}. Set the early price, the day it ends and the "
-        "late price on Treasury → Terms, and every payment is checked against the price "
-        "for its date.",
-        caption=True,
+    shell.empty_state(
+        f"No price dates set for {selected}",
+        "Set the early price, the day it ends and the late price on Treasury → Terms, "
+        "and every payment is checked against the price for its date.",
     )
 else:
     to_check = flagged[flagged["Check"] != dues_checks.OK]
@@ -199,7 +205,7 @@ with roster_col, shell.card("dues-payers", order=2):
             },
             height=340,
         )
-        st.caption(f"{len(roster):,} member(s). Repeat payments are aggregated per person.")
+        st.caption(f"{_plural(len(roster), 'member')}. Repeat payments are aggregated per person.")
 
 # --- Across semesters --------------------------------------------------------
 

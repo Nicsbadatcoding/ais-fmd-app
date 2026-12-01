@@ -710,6 +710,68 @@ def app_css(palette: "Tokens | Palette | None" = None) -> str:
 APP_CSS = app_css(LIGHT)
 
 
+def refine_css(palette: "Tokens | None" = None) -> str:
+    """
+    TRIAL, 2026-12-01: the design-skills refinements, loaded by Dues only.
+
+    Each rule overrides one in `app_css` for the page that injects it, so the
+    rest of the app is untouched. Once approved, these fold into `app_css` and
+    this function goes.
+
+      1. Cards don't lift on hover: they aren't clickable, and the lift said
+         they were.
+      2. Entrances are one quick fade (180ms), not a 560ms staggered rise, and
+         charts reveal in 450ms: an Operate surface loads into a task.
+      3. Browser surfaces take the palette: text selection, caret, checkboxes.
+      4. Headings balance their line breaks.
+      5. Cards in one row end level.
+    """
+    t = palette if isinstance(palette, Tokens) else tokens()
+    return f"""
+<style>
+  /* 1 + 2 */
+  [class*="st-key-card-"]:hover, [class*="st-key-hero-"]:hover {{
+    transform: none; box-shadow: {t.SHADOW};
+  }}
+  [class*="st-key-card-"], [class*="st-key-hero-"], [data-testid="stMetric"], .ais-head {{
+    animation: ais-fade .18s ease-out both !important; animation-delay: 0s !important;
+  }}
+  [class*="st-key-card-"] [data-testid="stMetric"], [class*="st-key-hero-"] [data-testid="stMetric"] {{
+    animation: none !important;
+  }}
+  [class*="st-key-reveal-left-"] .stPlotlyChart {{ animation: ais-wipe-left .45s {EASE} .05s both; }}
+  [class*="st-key-reveal-up-"] .stPlotlyChart {{ animation: ais-wipe-up .45s {EASE} .05s both; }}
+  [data-testid="stProgress"] {{ animation: ais-wipe-left .45s {EASE} .05s both; }}
+
+  /* 3 */
+  .stApp ::selection {{ background: {t.ACCENT_TINT}; color: {t.INK}; }}
+  .stApp input, .stApp textarea {{ caret-color: {t.ACCENT}; }}
+  .stApp {{ accent-color: {t.ACCENT}; }}
+
+  /* 4 */
+  .ais-head h1, .ais-section h2, .ais-card-head {{ text-wrap: balance; }}
+
+  /* 5 */
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"] > [class*="st-key-card-"]) {{
+    align-items: stretch;
+  }}
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] > [data-testid="stVerticalBlock"]:has(> [data-testid="stLayoutWrapper"] > [class*="st-key-card-"]) {{
+    height: 100%;
+  }}
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"]:has(> [class*="st-key-card-"]) {{
+    flex: 1 0 auto; display: flex; flex-direction: column;
+  }}
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"] > [class*="st-key-card-"] {{
+    flex: 1 0 auto;
+  }}
+
+  /* Neutral progress: a collection rate is a reading, not an alarm, and
+     orange means "needs attention" in this palette. */
+  .st-key-card-o1-dues-rate [data-testid="stProgressBarTrack"] > div {{ background: {t.INK}; }}
+</style>
+"""
+
+
 # --- Compatibility: the old `active()` Palette, now in both modes -------------
 #
 # Several chart modules read their colours through `theme.active()`, a Palette
