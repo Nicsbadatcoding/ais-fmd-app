@@ -18,6 +18,8 @@ Otherwise the schedule's guess stands.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, timedelta
+
 import pandas as pd
 
 from ..config.categories import COMMITTEE_BY_ID, KIND_COMMITTEE, PURPOSE_COMMITTEE, RETIRED_LINES, current_committee_id
@@ -26,6 +28,7 @@ from .event_ideas import event_kind
 NOT_EVENT_LINES = {1, 2, 3, 11, 12, 17}   # dues, treasury, transfers, sponsorship, overhead, refunds
 MIN_SHARE = 0.5
 MIN_EVENTS = 3
+RECENT_DAYS = 2 * 365   # recent years only (2026-12-01)
 KEEP_SCHEDULE_SHARE = 0.35
 
 
@@ -54,10 +57,13 @@ def charge_committee(category, purpose) -> int | None:
     return current_committee_id(category)
 
 
-def kind_owners(events: pd.DataFrame, transactions: pd.DataFrame, links: pd.DataFrame) -> dict[str, Owner]:
-    """kind -> Owner, from the categorized charges linked to that kind's events."""
+def kind_owners(events: pd.DataFrame, transactions: pd.DataFrame, links: pd.DataFrame,
+                *, today: date | None = None) -> dict[str, Owner]:
+    """kind -> Owner, from the categorized charges linked to that kind's events in the last two years."""
     if any(frame is None or frame.empty for frame in (events, transactions, links)):
         return {}
+    since = (today or date.today()) - timedelta(days=RECENT_DAYS)
+    events = events[pd.to_datetime(events["event_date"], errors="coerce").dt.date >= since]
     spend = transactions[["transactionid", "amount", "budget_category", "purpose"]].copy()
     spend["amount"] = -pd.to_numeric(spend["amount"], errors="coerce")
     spend = spend[(spend["amount"] > 0) & ~spend["budget_category"].isin(NOT_EVENT_LINES)]

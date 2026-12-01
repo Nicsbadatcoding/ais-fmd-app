@@ -48,6 +48,8 @@ from ..config.categories import COMMITTEES, RETIRED_LINES
 from .event_ideas import GAME_KINDS, event_kind, guess_window
 
 DEFAULT_BUDGET_SHARE = 0.8
+# History counts only from the last two academic years.
+RECENT_DAYS = 2 * 365
 # How much an inferred link counts toward a cost average, times its own
 # confidence. A confirmed link counts 1.
 INFERRED_WEIGHT = 0.6
@@ -749,6 +751,9 @@ def build_profiles(
     if events is None or events.empty or "committee_id" not in events.columns:
         return []
     today = today or date.today()
+    # Recent years only (2026-12-01): how the club runs events now, not in 2022.
+    recent = pd.to_datetime(events["event_date"], errors="coerce").dt.date >= today - timedelta(days=RECENT_DAYS)
+    events = events[recent]
     mine = events[pd.to_numeric(events["committee_id"], errors="coerce") == int(committee_id)].copy()
     if mine.empty:
         return []
