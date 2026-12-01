@@ -227,7 +227,7 @@ def test_the_president_sees_everything_and_has_no_controls(charges_db):
 def test_confirm_all_inferred_asks_first_and_only_touches_this_committees_charges(charges_db):
     app = run_as(auth.Role.OFFICER, MEMBERSHIP)
     ask = button(app, "charges_bulk_ask")
-    assert ask is not None and "(1)" in ask.label
+    assert ask is not None and "Confirm 1 strong & probable match" in ask.label and "$1,111" in ask.label and "Membership" in ask.label
     ask.click().run()
     assert _link(charges_db, "a") == ("m-1", "inferred"), "asking changes nothing"
     button(app, "charges_bulk_yes").click().run()
@@ -266,7 +266,7 @@ def test_the_charge_opens_in_a_dialog_and_stays_shut_after_dismissal(charges_db)
     app.session_state["charges_pick"] = f"select:{a}"
     app.run()
     assert button(app, f"charges_confirm_{a}") is not None
-    assert "Inferred by the rules" in everything(app)
+    assert "Probable" in everything(app)
     # Dismissed (what the dialog's on_dismiss records): the map stays, the dialog doesn't reopen.
     app.session_state["charges_panel_closed"] = a
     app.run()
@@ -277,3 +277,31 @@ def test_the_charge_opens_in_a_dialog_and_stays_shut_after_dismissal(charges_db)
     app.run()
     assert button(app, f"charges_confirm_{a}") is not None
     assert app.selectbox(key=f"charges_link_{a}").value == m2
+
+
+def test_the_confirm_trigger_confirms_one_link_and_a_weak_guess_is_never_in_bulk(charges_db):
+    a, c = _ids(charges_db)["a"], _ids(charges_db)["c"]
+    run_as(auth.Role.OFFICER, MEMBERSHIP, charges_pick=f"confirm:{a}")
+    assert _link(charges_db, "a") == ("m-1", "confirmed")
+    # a charge with no link has nothing to confirm
+    run_as(auth.Role.OFFICER, MEMBERSHIP, charges_pick=f"confirm:{c}")
+    assert _link(charges_db, "c") is None
+
+
+def test_a_vp_cannot_confirm_another_committees_charge_by_trigger(charges_db):
+    t = _ids(charges_db)["t"]
+    run_as(auth.Role.OFFICER, MEMBERSHIP, charges_pick=f"confirm:{t}")
+    assert _link(charges_db, "t") == ("c-1", "inferred")
+
+
+def test_the_president_is_view_only_and_the_confirm_trigger_does_nothing(charges_db):
+    a = _ids(charges_db)["a"]
+    app = run_as(auth.Role.PRESIDENT, charges_pick=f"confirm:{a}")
+    assert "View only" in everything(app)
+    assert _link(charges_db, "a") == ("m-1", "inferred")
+
+
+def test_the_dollar_strip_and_status_words_are_on_the_page(charges_db):
+    text = everything(run_as(auth.Role.TREASURER, charges_filter="All"))
+    assert "Not yet confirmed" in text and "Suggestions" in text and "Probable" in text
+    assert "% sure" not in text

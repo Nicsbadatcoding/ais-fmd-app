@@ -49,7 +49,7 @@ def test_each_state_gets_its_own_class_and_only_suggestions_get_a_plus():
 
 def test_ghosts_are_drawn_dashed_and_see_through_but_planned_chips_are_solid():
     css = cal.css()
-    ghost = re.search(r"\.pc-chip\.is-suggested[^{]*\{([^}]*)\}", css).group(1)
+    ghost = re.search(r"^\.pc-chip\.is-suggested, [^{]*\{([^}]*)\}", css, re.M).group(1)
     assert "dashed" in ghost and "opacity" not in ghost and "var(--c)" not in ghost
     over = re.search(r"^\.pc-chip\.is-suggested_over_budget \{([^}]*)\}", css, re.M).group(1)
     assert "dotted" in over and theme.tokens().WARNING in over and "opacity" not in over

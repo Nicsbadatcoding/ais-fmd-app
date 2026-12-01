@@ -211,8 +211,8 @@ def test_the_map_marks_each_state_and_escapes_what_it_draws():
     assert html.count(' draggable="true" style') == 2
     assert 'data-drop="1"' in html and html.count('data-drop="1"') == 1
     assert 'data-pick="select:10"' in html and 'data-pick="event:1"' in html
-    assert "Inferred 72%" in html and "Week of Sep 7" in html
-    assert "$100 confirmed" in html and "$40 inferred" in html
+    assert "Probable" in html and "match score 0.72" in html and "72%" not in html and "Week of Sep 7" in html
+    assert "$100 confirmed" in html and "$40 not yet confirmed" in html
 
 
 def test_events_with_hidden_money_show_who_may_see_it():
@@ -238,6 +238,7 @@ def test_an_empty_range_says_so():
     ("select:12", ("select", 12, None)),
     ("event:5", ("event", 5, None)),
     ("drop:12:5", ("drop", 12, 5)),
+    ("confirm:12", ("confirm", 12, None)), ("confirm:12:5", None), ("confirmweek:20261102", ("confirmweek", 20261102, None)),
     ("drop:12", None), ("select:12:5", None), ("select:abc", None), ("", None), (None, None),
     ("drop:1:2; DROP TABLE", None),
 ])
@@ -274,4 +275,74 @@ def test_a_linked_calendar_note_stays_and_likely_links_are_tagged():
     model = cl.build(tx, events, links, date(2026, 9, 1), date(2026, 9, 30))
     assert 1 in model.events and model.charges[41].likely and model.charges[41].reason == "same week."
     html = charge_map.markup(model)
-    assert "Likely 40%" in html and 'data-weak="1"' in html and 'data-conf="0.40"' in html and "Thu Sep 10" in html
+    assert "Weak guess" in html and 'data-tier="weak"' in html and 'class="cm-q"' in html and "Thu Sep 10" in html
+
+
+# --- one vocabulary, bulk scope, rejected pairs, dollars (2026-11-27 council) -----------
+
+def _tiered():
+    tx = _tx([
+        (50, "2026-09-10", -100.0, "PURCHASE AUTHORIZED ON 09/10 A", MEMBERSHIP, None),
+        (51, "2026-09-10", -50.0, "PURCHASE AUTHORIZED ON 09/10 B", MEMBERSHIP, None),
+        (52, "2026-09-10", -20.0, "PURCHASE AUTHORIZED ON 09/10 C", MEMBERSHIP, None),
+        (53, "2026-09-10", -10.0, "PURCHASE AUTHORIZED ON 09/10 D", MEMBERSHIP, None),
+        (54, "2026-09-10", -5.0, "PURCHASE AUTHORIZED ON 09/10 E", MEMBERSHIP, None),
+    ])
+    links = _links([
+        (50, 1, "confirmed", None, None), (51, 1, "inferred", 0.9, "Same day."), (52, 1, "inferred", 0.6, "Same day."),
+        (53, 1, "inferred", 0.3, "Same day."), (54, 1, "inferred", 0.7, "Likely: same week."),
+    ])
+    return cl.build(tx, EVENTS, links, date(2026, 9, 1), date(2026, 9, 30), include_suggestions=False)
+
+
+def test_one_vocabulary_for_every_state():
+    m = _tiered()
+    assert [m.charges[i].word for i in (50, 51, 52, 53, 54)] == ["Confirmed", "Strong match", "Probable", "Weak guess", "Weak guess"]
+    html = charge_map.markup(m)
+    for word in ("Strong match", "Probable", "Weak guess", "Not on an event", "Suggestion"):
+        assert word in html
+    assert "% sure" not in html and 'role="button"' in html and "Press Enter for options" in html
+
+
+def test_bulk_confirm_covers_strong_and_probable_only_and_states_the_money():
+    m = _tiered()
+    assert cl.bulk_ids(m) == [51, 52] and cl.weak_ids(m) == [53, 54]
+    summary = cl.bulk_summary(m, cl.bulk_ids(m))
+    assert summary["count"] == 2 and summary["total"] == 70.0
+    assert set(summary["by_tier"]) == {"Strong match", "Probable"}
+    week = next(w for w in m.weeks if 51 in w.charge_ids)
+    assert cl.week_strong_ids(m, week) == [51]
+    assert cl.bulk_ids(m, {CONSULTING}) == []
+
+
+def test_confirm_buttons_only_on_unconfirmed_boxes_the_viewer_may_confirm():
+    m = _tiered()
+    html = charge_map.markup(m, confirmable={50, 51, 53})
+    assert 'data-pick="confirm:51"' in html and 'data-pick="confirm:53"' in html
+    assert 'data-pick="confirm:50"' not in html and 'data-pick="confirm:52"' not in html
+    assert "Confirm this week's strong matches (1)" in html
+    assert "confirm:" not in charge_map.markup(m)
+
+
+def test_a_disputed_pair_is_never_suggested_again():
+    tx = _tx([(60, "2026-09-10", -80.0, "PURCHASE AUTHORIZED ON 09/10 ZZMEMBERSHIP SUPPLY", MEMBERSHIP, None)])
+    rej = pd.DataFrame([{"transaction_id": 60, "event_id": 1, "rejected_by": "vp", "reason": "no", "rejected_at": "2026-11-20"}])
+    again = cl.build(tx, EVENTS, _links([]), date(2026, 9, 1), date(2026, 9, 30), rejections=rej)
+    assert again.charges[60].event_id != 1
+    assert again.charges[60].rejected_event_id is None or again.charges[60].state != cl.CONFIRMED
+    assert cl.runner_ups(tx, 60, EVENTS, None, rejected=rej) == [] or all(e != 1 for e, _ in cl.runner_ups(tx, 60, EVENTS, None, rejected=rej))
+    plain = cl.build(tx, EVENTS, _links([]), date(2026, 9, 1), date(2026, 9, 30))
+    assert plain.charges[60].event_id == 1
+
+
+def test_the_dollar_strip_never_mixes_confirmed_with_the_rest():
+    pic = cl.money_picture(_tiered())
+    assert pic["confirmed"] == (100.0, 1) and pic["unconfirmed"] == (85.0, 4) and pic["suggestion"] == (0.0, 0)
+    html = charge_map.money_strip(pic, "September")
+    assert "Confirmed" in html and "Not yet confirmed" in html and "$100" in html and "$85" in html
+
+
+def test_plurals_and_collapsed_empty_weeks():
+    assert cl.plural(1, "charge") == "1 charge" and cl.plural(3, "event") == "3 events"
+    html = charge_map.markup(build(include_suggestions=False))
+    assert "charge(s)" not in html and "No charges Sep 21 – Sep 27" in html

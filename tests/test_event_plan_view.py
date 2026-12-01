@@ -363,3 +363,26 @@ def test_repeated_kinds_share_one_card_and_over_budget_ones_are_collapsed(seeded
     assert text.count("GBM · 3 this semester") == 1, "one card for the three GBMs"
     assert any(b.label == "Add all 3" for b in app.button)
     assert any(e.label.startswith("Over the budget (1)") for e in app.expander)
+
+
+def test_explain_this_only_shows_when_the_helper_is_available(seeded_db, use_db, fixed_recommender, monkeypatch):
+    import sys
+    import types
+
+    use_db(seeded_db)
+    assert not any(b.label == "Explain this" for b in run_as(OFFICER, MEMBERSHIP).button)
+    fake = types.SimpleNamespace(available=lambda: True, explain=lambda rec, actor=None, backend=None: f"Because of {rec.kind}.")
+    monkeypatch.setitem(sys.modules, "ais_fmd.domain.event_explain", fake)
+    app = run_as(OFFICER, MEMBERSHIP)
+    next(b for b in app.button if b.label == "Explain this").click().run()
+    assert any("Because of" in str(c.value) for c in app.caption)
+
+
+def test_undo_takes_back_an_add(seeded_db, use_db, fixed_recommender):
+    use_db(seeded_db)
+    app = run_as(OFFICER, MEMBERSHIP)
+    semester = _semester(app)
+    _first(app, "event_plan_pick_").click().run()
+    assert len(_saved(semester)) == 1
+    app.button(key="event_plan_undo_btn").click().run()
+    assert _saved(semester).empty
