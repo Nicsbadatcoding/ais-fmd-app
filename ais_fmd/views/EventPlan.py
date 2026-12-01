@@ -59,6 +59,7 @@ from ais_fmd.data import repositories as repo
 from ais_fmd.domain import budgets as budget_domain
 from ais_fmd.domain import committee_plan as plan
 from ais_fmd.domain import event_ideas
+from ais_fmd.domain import game_schedule
 from ais_fmd.domain import event_recommender as recommender
 from ais_fmd.domain import vp_metrics
 from ais_fmd.domain.money import format_currency
@@ -368,6 +369,24 @@ def _edited(rec):
     return new
 
 
+def _games_frame() -> pd.DataFrame:
+    saved = _load(repo.load_game_schedule, semester)
+    return saved if saved is not None else pd.DataFrame()
+
+
+def _games_list() -> list[dict]:
+    """The semester's games as the recommender takes them: {date | None, opponent, venue}."""
+    frame = _games_frame()
+    if frame.empty:
+        return []
+    out = []
+    for row in frame.to_dict("records"):
+        when = pd.to_datetime(row.get("game_date"), errors="coerce")
+        out.append({"date": when.date() if pd.notna(when) else None, "opponent": row.get("opponent"),
+                    "venue": row.get("venue")})
+    return out
+
+
 def _sync() -> None:
     planned = _load(repo.load_planned_events, allowed, semester)
     S.planned = planned if planned is not None else pd.DataFrame()
@@ -383,8 +402,14 @@ def _sync() -> None:
     else:
         S.planning_budget = float(st.session_state.get(ASSUMED_KEY, float(fallback[1]) if fallback else 0.0))
     show_one_offs = bool(st.session_state.get(f"event_plan_one_offs_{committee_id}", False))
-    extra = {"include_one_offs": show_one_offs} \
-        if "include_one_offs" in inspect.signature(recommender.recommend).parameters else {}
+    show_free = bool(st.session_state.get(f"event_plan_free_{committee_id}", False))
+    accepted = inspect.signature(recommender.recommend).parameters
+    extra = {"include_one_offs": show_one_offs} if "include_one_offs" in accepted else {}
+    if "include_free" in accepted:
+        extra["include_free"] = show_free
+    S.games = _games_list()
+    if "games" in accepted:
+        extra["games"] = S.games
     recs: list = []
     if profiles:
         recs = recommender.recommend(
@@ -770,7 +795,9 @@ def _plan_list() -> object:
 
 def _instance(rec, wk: str, *, buttons: bool) -> None:
     """One dated suggestion: its own inputs (and, in a group, its own buttons)."""
-    st.caption(f"**{_fmt(rec.event_date)}**"
+    tba = bool(getattr(rec, "date_tba", False))
+    st.caption((f"**{rec.title}** · " if rec.kind in event_ideas.GAME_KINDS else "")
+               + f"**{'Date TBA' if tba else _fmt(rec.event_date)}**"
                + (f" · {rec.start_time}" if rec.start_time else "") + (f" · {rec.location}" if rec.location else ""))
     shell.say(escape(rec.reason), caption=True)
     a, b, c = st.columns(3)
@@ -826,7 +853,7 @@ def _kind_card(kind: str, group: list, tag: str, tier: str) -> None:
     total = sum(r.estimated_cost for r in costed)
     chips = "".join(
         f'<span style="display:inline-block;margin:2px 4px 0 0;padding:1px 7px;border-radius:9px;'
-        f'background:{t.SUBTLE};color:{t.INK_SOFT};font-size:.72rem">{r.event_date:%b} {r.event_date.day}</span>'
+        f'background:{t.SUBTLE};color:{t.INK_SOFT};font-size:.72rem">{"Date TBA" if getattr(r, "date_tba", False) else f"{r.event_date:%b} {r.event_date.day}"}</span>'
         for r in group)
     ok = all(r.within_budget for r in group)
     check = next((str(_prof(r, "check_reason")) for r in group if _prof(r, "check_reason")), None)
@@ -912,8 +939,98 @@ def _bulk(fitting: list) -> tuple[list, str]:
                      if left else "")
 
 
+_FETCH_PENDING = "event_plan_games_fetch"
+
+
+def _save_games(rows: list[dict], what: str) -> bool:
+    result = repo.save_game_schedule(semester, rows, identity.email)
+    if result.error:
+        shell.notify("warning", result.error)
+        return False
+    _say(what)
+    return True
+
+
+def _game_days() -> None:
+    """The semester's games, which decide where tailgates and watch parties go. The treasurer fetches or fixes them."""
+    football = game_schedule.is_football_semester(semester)
+    frame = _games_frame()
+    label = f"Game days · {len(frame)}" if len(frame) else "Game days"
+    with st.expander(label, expanded=football and frame.empty):
+        if not football:
+            shell.say("No football in this semester, so no tailgates or watch parties are suggested.", caption=True)
+            return
+        if frame.empty:
+            shell.say("No game schedule yet — ask the treasurer to fetch it." if not identity.can_write else
+                      "No game schedule yet. Fetch it once with AI, or type the games in below.", caption=True)
+        else:
+            shown = pd.DataFrame({
+                "Date": [(_fmt(d.date()) if pd.notna(d) else "Date TBA")
+                         for d in pd.to_datetime(frame["game_date"], errors="coerce")],
+                "Opponent": frame["opponent"],
+                "Where": frame["venue"].map({"home": "Home", "away": "Away", "neutral": "Neutral site"}).fillna("Home")})
+            st.dataframe(shown, hide_index=True, width="stretch")
+            how = {"ai": "fetched with AI", "seed": "loaded with the sandbox data", "manual": "typed in"}
+            sources = sorted({how.get(str(s), str(s)) for s in frame["source"]})
+            fetched = pd.to_datetime(frame["fetched_at"], errors="coerce").max()
+            shell.say(f"Tailgates go on home games and watch parties on away games. Schedule {' and '.join(sources)}"
+                      + (f", {fetched:%b} {fetched.day}" if pd.notna(fetched) else "") + ".", caption=True)
+        if not identity.can_write:
+            return
+        if st.button("Fetch with AI", key="event_plan_games_fetch_btn", disabled=identity.read_only,
+                     help="One AI call that searches the web for the Gators football schedule. Replaces this list."):
+            with st.spinner("Looking up the schedule"):
+                found = game_schedule.fetch_schedule(semester, actor=identity.email, backend=repo.backend())
+            if not found:
+                shell.notify("info", "The AI schedule lookup isn't available here (or found nothing). "
+                                     "Type the games in below instead.")
+            elif _save_games([{"game_date": g["date"].isoformat() if g["date"] else None, "opponent": g["opponent"],
+                               "venue": g["venue"], "sport": "football", "source": "ai"} for g in found],
+                             f"Saved {_plural(len(found), 'game')} for {semester}."):
+                _rerun_fragment()
+        edit_frame = pd.DataFrame({
+            "Date": pd.to_datetime(frame["game_date"], errors="coerce").dt.date if len(frame) else pd.Series([], dtype=object),
+            "Opponent": frame["opponent"] if len(frame) else pd.Series([], dtype=str),
+            "Where": frame["venue"] if len(frame) else pd.Series([], dtype=str)})
+        shell.say("Fix or add games. Leave the date empty when it isn't announced yet.", caption=True)
+        edited = st.data_editor(
+            edit_frame, num_rows="dynamic", hide_index=True, width="stretch", key=f"event_plan_games_edit_{semester}",
+            disabled=identity.read_only,
+            column_config={
+                "Date": st.column_config.DateColumn("Date", min_value=window[0], max_value=window[1]),
+                "Opponent": st.column_config.TextColumn("Opponent", max_chars=60),
+                "Where": st.column_config.SelectboxColumn("Where", options=["home", "away", "neutral"], default="home")})
+        if st.button("Save games", key="event_plan_games_save", disabled=identity.read_only):
+            rows = [{"game_date": None if pd.isna(r["Date"]) else pd.Timestamp(r["Date"]).date().isoformat(),
+                     "opponent": r["Opponent"], "venue": r["Where"] if isinstance(r["Where"], str) else "home",
+                     "sport": "football", "source": "manual"}
+                    for r in edited.to_dict("records") if isinstance(r["Opponent"], str) and r["Opponent"].strip()]
+            if _save_games(rows, f"Saved {_plural(len(rows), 'game')} for {semester}."):
+                _rerun_fragment()
+
+
+def _idea_list() -> None:
+    """Membership only: ideas from the committee's idea sheet that were never done, each a manual add."""
+    if int(committee_id) != 5:
+        return
+    season = semester.split(" ")[0].title()
+    ideas = _load(repo.load_event_ideas, int(committee_id), season)
+    if ideas is None or ideas.empty:
+        return
+    todo = ideas[~ideas["done"].astype(bool)]
+    if todo.empty:
+        return
+    with st.expander(f"From your idea list ({len(todo)})"):
+        shell.say("No cost yet — set one when you add it.", caption=True)
+        for i, idea in enumerate(todo["idea"].tolist()):
+            if st.button(f"Plan: {idea}", key=f"event_plan_idea_{_wk(idea)}_{i}", disabled=not can_edit, width="stretch"):
+                st.session_state[OPEN_KEY] = ("new", f"idea:{idea}")
+                _rerun_fragment()
+
+
 def _suggestions() -> None:
     recs = S.recs
+    _game_days()
     st.markdown(f"#### Suggestions · {len(recs)}")
     if not profiles:
         shell.say(
@@ -926,6 +1043,11 @@ def _suggestions() -> None:
                   "costs and the budget follows.", caption=True)
     st.toggle("Show one-off ideas", key=f"event_plan_one_offs_{committee_id}",
               help="Things the committee did only once. Off by default.")
+    free_count = sum(1 for p in profiles if getattr(p, "free_event", False))
+    if free_count:
+        st.toggle(f"Show free outings ({free_count})", key=f"event_plan_free_{committee_id}",
+                  help="Things with no spending ever recorded, like a game outing. Off by default.")
+    _idea_list()
     fitting = [r for r in recs if r.within_budget]
     addable, left_out = _bulk(fitting)
     bulk_total = sum(r.estimated_cost for r in addable)
@@ -1017,8 +1139,9 @@ def _editor(mode: str, ref: str | None) -> None:
                 "place": rec.location or "", "people": int(rec.expected_attendance or 0), "fixed": float(rec.fixed_cost),
                 "head": float(rec.per_head_cost), "note": rec.reason[:event_ideas.MAX_NOTE]}
     else:
-        pre = date.fromisoformat(ref) if ref else None
-        base = {"title": "", "day": pre or max(window[0], min(TODAY, window[1])), "start": "", "end": "", "place": "",
+        idea = str(ref)[5:] if ref and str(ref).startswith("idea:") else ""
+        pre = date.fromisoformat(ref) if ref and not idea else None
+        base = {"title": idea[:event_ideas.MAX_TITLE], "day": pre or max(window[0], min(TODAY, window[1])), "start": "", "end": "", "place": "",
                 "people": 0, "fixed": 0.0, "head": 0.0, "note": ""}
 
     if rec is not None:

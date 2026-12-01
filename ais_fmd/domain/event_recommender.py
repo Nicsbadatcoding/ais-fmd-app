@@ -90,6 +90,11 @@ class KindProfile:
     # The past events behind the card, newest first, at most MAX_EVIDENCE:
     # (date, title, attendance or None, linked dollars or None, confirmed dollars or None)
     evidence_rows: tuple = ()
+    # Never had any spending, by event link or by its own budget line (a Basketball game): a free outing,
+    # left out of suggestions unless asked for.
+    free_event: bool = False
+    # "from Meeting Food spending: about $310 per GBM over 4 semesters" when the cost came from the kind's own line.
+    line_basis: str | None = None
 
 
 @dataclass
@@ -114,6 +119,7 @@ class Recommendation:
     profile: KindProfile | None = None
     when_text: str = ""               # plain "when", true of this date (no weekday the date is not on)
     excluded_from_total: bool = False  # cost unknown or suspect: shown, but not counted in the budget total
+    date_tba: bool = False            # a game whose date is not announced: event_date is a placeholder
 
     @property
     def estimated_cost(self) -> float:
@@ -153,7 +159,7 @@ class Recommendation:
             "per_head_cost": round(self.per_head_cost, 2),
             "source": "suggested",
             "suggestion_key": self.key,
-            "note": self.reason[:200],
+            "note": (("Date to be announced. " if self.date_tba else "") + self.reason)[:200],
         }
 
 
@@ -578,6 +584,70 @@ def _event_cost_detail(events: pd.DataFrame, links: pd.DataFrame, transactions: 
     return result
 
 
+# Kinds with a budget line / purpose of their own, which records their spending far better than event links do.
+# kind key -> (purposes, season the line applies to or None, name shown to a VP)
+LINE_KINDS: dict[str, tuple[tuple[str, ...], str | None, str]] = {
+    "gbm": (("Meeting Food", "GBM Catering"), None, "Meeting Food"),
+    "formal": (("Formal",), "Spring", "Formal"),
+    "semiformal": (("Formal",), "Fall", "Formal"),
+    "passportouting": (("ISOM Passport",), None, "ISOM Passport"),
+    "roadtrip": (("Road Trip",), None, "Road Trip"),
+    "roadtrips": (("Road Trip",), None, "Road Trip"),
+}
+
+
+def _line_spend(transactions: pd.DataFrame, committee_id: int, lookup) -> dict[str, dict[str, float]]:
+    """purpose (lower case) -> {semester: dollars out}, this committee's own budget lines only."""
+    if transactions is None or transactions.empty or "purpose" not in transactions.columns:
+        return {}
+    spend = transactions[["transaction_date", "amount", "budget_category", "purpose"]].copy()
+    spend["amount"] = pd.to_numeric(spend["amount"], errors="coerce")
+    category = pd.to_numeric(spend["budget_category"], errors="coerce")
+    spend = spend[(spend["amount"] < 0) & category.isin(_committee_lines(committee_id))]
+    out: dict[str, dict[str, float]] = {}
+    for when, amount, purpose in zip(spend["transaction_date"], spend["amount"], spend["purpose"]):
+        day = _to_date(when)
+        if day is None or not isinstance(purpose, str):
+            continue
+        sem = lookup(day)[0]
+        bucket = out.setdefault(purpose.strip().lower(), {})
+        bucket[sem] = bucket.get(sem, 0.0) - float(amount)
+    return out
+
+
+def _line_samples(key: str, rows: list[dict], spend: dict[str, dict[str, float]]
+                  ) -> tuple[list[tuple[float, float, float | None]], int, str] | None:
+    """
+    (per-semester cost samples, events in those semesters, line name) for a kind with its own line.
+
+    One sample per semester the kind was held in and the line was spent from:
+    that semester's outflow on the purpose / the kind's events that semester.
+    """
+    config = LINE_KINDS.get(key)
+    if config is None:
+        return None
+    purposes, season, label = config
+    totals: dict[str, float] = {}
+    for purpose in purposes:
+        for sem, amount in spend.get(purpose.lower(), {}).items():
+            totals[sem] = totals.get(sem, 0.0) + amount
+    samples: list[tuple[float, float, float | None]] = []
+    events = 0
+    by_sem: dict[str, list[dict]] = {}
+    for r in rows:
+        by_sem.setdefault(r["sem"], []).append(r)
+    for sem, group in by_sem.items():
+        if season and _season_of_semester(sem) != season:
+            continue
+        total = totals.get(sem, 0.0)
+        if total <= 0:
+            continue
+        atts = [g["att"] for g in group if g["att"] is not None]
+        samples.append((total / len(group), 1.0, float(sum(atts) / len(atts)) if atts else None))
+        events += len(group)
+    return (samples, events, label) if samples else None
+
+
 def _event_costs(events: pd.DataFrame, links: pd.DataFrame, transactions: pd.DataFrame,
                  committee_id: int) -> dict[object, tuple[float, float]]:
     """event_id -> (dollars spent, weight 0-1) from this committee's own budget lines only."""
@@ -687,6 +757,8 @@ def build_profiles(
             return False
         if _NOT_EVENT_UNLESS_SPEND.search(title) and row["event_id"] not in costs:
             return False
+        if _kind_key(str(row["kind"])) == "gbm":      # a GBM is its committee's, whatever its speaker's title says
+            return True
         if other is not None and (other.match(title.strip()) or other.search(str(row["kind"]))):
             return False
         return True
@@ -700,6 +772,7 @@ def build_profiles(
     mine = mine[mine["key"] != ""].sort_values(["day", "event_id"], kind="stable")
 
     lookup = _semester_lookup(terms)
+    line_spend = _line_spend(transactions, committee_id, lookup)
     drafts: list[dict] = []
 
     for _, group in mine.groupby("key", sort=False):
@@ -746,7 +819,18 @@ def build_profiles(
         atts = [r["att"] for r in rows if r["att"] is not None]
         med_att = _round_half_up(median(atts)) if atts else None
         costed = [(r["cost"], r["weight"], r["att"]) for r in rows if r["cost"] is not None]
-        fixed, per_head, basis = _cost_model(costed, len(rows))
+        line = _line_samples(str(group["key"].iloc[0]), rows, line_spend)
+        link_sems = len({r["sem"] for r in rows if r["cost"] is not None})
+        use_line = line is not None and len(line[0]) > link_sems
+        if use_line:
+            costed, covered, line_label = line
+            fixed, per_head, basis = _cost_model(costed, len(costed))
+            line_basis = (f"from {line_label} spending: about {_money(median(c for c, _, _ in costed))} "
+                          f"per {kind} over {_plural(len(costed), 'semester')}")
+        else:
+            covered, line_basis = None, None
+            fixed, per_head, basis = _cost_model(costed, len(rows))
+        free = not costed and line is None
         last = rows[-1]
         share = sum(w for _, w, _ in costed) / len(costed) if costed else 0.0
         titles = list(dict.fromkeys(str(r["title"]).strip() for r in reversed(rows)))[:_MAX_EXAMPLES]
@@ -762,7 +846,9 @@ def build_profiles(
             low, high = _percentile(costs_list, 0.25), _percentile(costs_list, 0.75)
         total_spend = sum(costs_list)
         biggest = max((r["biggest"] for r in rows if r["cost"] is not None), default=0.0)
-        if len(costed) == 1:
+        if use_line:
+            check = None
+        elif len(costed) == 1:
             check = (f"Based on one payment of {_money(costs_list[0])} "
                      f"that may cover more than this event.")
         elif len(costed) >= 3 and total_spend > 0 and biggest / total_spend > _DOMINANT_CHARGE:
@@ -782,14 +868,15 @@ def build_profiles(
             typical_start=_mode([r["start"] for r in rows]),
             typical_location=_mode([r["loc"] for r in rows]),
             median_attendance=med_att, fixed_cost=round(fixed, 2), per_head_cost=round(per_head, 4),
-            cost_basis=basis, costed_events=len(costed),
-            confidence=_confidence(len(rows), len(costed), share, last["day"], today),
+            cost_basis=basis, costed_events=covered if use_line else len(costed),
+            confidence=_confidence(len(rows), covered if use_line else len(costed), share, last["day"], today),
             last_held=last["day"], examples=tuple(titles), last_semester=last["sem"],
-            costed_share=round(len(costed) / len(rows), 3), held_semesters=tuple(sems),
+            costed_share=round((covered if use_line else len(costed)) / len(rows), 3), held_semesters=tuple(sems),
             cost_low=None if low is None else round(low, 2), cost_high=None if high is None else round(high, 2),
             headcount_events=sum(1 for _, _, a in costed if a is not None and a > 0),
             check_reason=check, happens_level=_happens_level(len(rows), len(sems)),
             when_text=when, when_text_any_day=when_any, seasons=seasons, evidence_rows=evidence,
+            free_event=free, line_basis=line_basis,
         ))
 
     # Per-head cost far from the committee's own norm is suspect (needs a few kinds to define "norm").
@@ -838,7 +925,11 @@ def _reason(p: KindProfile) -> str:
         parts.append(f"About {p.median_attendance} people.")
     n, h = p.costed_events, p.headcount_events
     past = f"{n} past {_kinds(p.kind, n)}"
-    if n == 0 or p.cost_basis == "no spending data":
+    if p.line_basis:
+        parts.append(f"Cost {p.line_basis}.")
+    elif p.free_event:
+        parts.append("No spending was ever recorded for this, so it looks like a free outing.")
+    elif n == 0 or p.cost_basis == "no spending data":
         parts.append(f"No spending is linked to past {_kinds(p.kind, 2)} yet, so there is no cost estimate.")
     else:
         headcount = ("all had a headcount" if h == n else
@@ -860,6 +951,83 @@ def _reason(p: KindProfile) -> str:
     return text
 
 
+# Opponents a VP expects to see first when only some of a kind's games get an event.
+RIVALS = ("florida state", "fsu", "georgia", "lsu", "tennessee", "kentucky", "south carolina", "alabama", "miami",
+          "texas", "ole miss", "mississippi", "missouri", "oklahoma", "auburn", "arkansas", "vanderbilt",
+          "texas a&m", "clemson", "ohio state", "florida st")
+_GAME_VENUES = {"Tailgate": ("home",), "Watch party": ("away", "neutral"), "Away game": ("neutral",)}
+
+
+def _game_list(games: list[dict] | None, window: tuple[date, date]) -> list[dict]:
+    """Games as {day (date | None = TBA), opponent, venue}; dated ones outside the window are dropped."""
+    out: dict[str, dict] = {}
+    for g in games or []:
+        opponent = _clean_text(g.get("opponent"))
+        venue = str(g.get("venue") or "").strip().lower()
+        if not opponent or venue not in ("home", "away", "neutral"):
+            continue
+        raw = g.get("date", g.get("game_date"))
+        day = _to_date(raw) if not (raw is None or (isinstance(raw, float) and pd.isna(raw))) else None
+        if day is not None and not (window[0] <= day <= window[1]):
+            continue
+        out.setdefault(opponent.lower(), {"day": day, "opponent": opponent, "venue": venue})
+    return list(out.values())
+
+
+def _last_saturday(window: tuple[date, date]) -> date:
+    end = window[1]
+    return end - timedelta(days=(end.weekday() - 5) % 7)
+
+
+def _game_recommendations(profiles: list[KindProfile], semester: str, window: tuple[date, date], games: list[dict],
+                          *, picked: set[str], dismissed, min_confidence: float, include_free: bool
+                          ) -> list[Recommendation]:
+    """Tailgates on home games, watch parties on away games: one suggestion per game, never from history."""
+    out: list[Recommendation] = []
+    for p in profiles:
+        venues = _GAME_VENUES.get(p.kind)
+        if venues is None or p.confidence < min_confidence or (p.free_event and not include_free):
+            continue
+        mine = [g for g in games if g["venue"] in venues]
+        mine.sort(key=lambda g: (g["opponent"].lower().replace(".", "") not in RIVALS, g["day"] is None,
+                                 g["day"] or date.max, g["opponent"]))
+        usual = max(1, _round_half_up(p.per_semester))
+        for rank, g in enumerate(mine):
+            slug = re.sub(r"[^a-z0-9]+", "-", g["opponent"].lower()).strip("-")
+            key = f"{p.committee_id}|{semester}|{p.kind}|{slug}"
+            if key in dismissed or key in picked:
+                continue
+            tba = g["day"] is None
+            day = _last_saturday(window) if tba else g["day"]
+            word = "at" if g["venue"] == "away" else "vs"
+            when_game = "date to be announced" if tba else _fmt_day(day)
+            site = {"home": "Home game", "away": "Away game", "neutral": "Neutral-site game"}[g["venue"]]
+            priority = p.confidence * math.log1p(p.occurrences)
+            if rank >= usual:
+                priority *= 0.4            # past the usual number a semester: kept, but the budget drops it first
+            if p.occurrences < 2:
+                priority *= _ONE_OFF_PRIORITY
+            if p.happens_level == "rare":
+                priority *= _RARE_PRIORITY
+            if p.check_reason:
+                priority *= _CHECK_PRIORITY
+            out.append(Recommendation(
+                key=key, committee_id=p.committee_id, semester=semester, kind=p.kind,
+                title=f"{p.kind} \u00b7 {word} {g['opponent']}", event_date=day, start_time=p.typical_start,
+                location=_clean_text(p.typical_location), expected_attendance=p.median_attendance,
+                fixed_cost=p.fixed_cost, per_head_cost=p.per_head_cost,
+                reason=f"{site} {word} {g['opponent']}, {when_game}. " + _reason(p),
+                confidence=p.confidence, priority=round(priority, 4), profile=p,
+                when_text="date to be announced" if tba else "on game day",
+                excluded_from_total=_excluded(p), date_tba=tba,
+            ))
+    return out
+
+
+def _fmt_day(day: date) -> str:
+    return f"{day:%a %b} {day.day}"
+
+
 def recommend(
     profiles: list[KindProfile],
     semester: str,
@@ -871,6 +1039,8 @@ def recommend(
     include_one_offs: bool = False,
     min_confidence: float = 0.0,
     any_season: bool = False,
+    games: list[dict] | None = None,
+    include_free: bool = False,
 ) -> list[Recommendation]:
     """
     Lay each profile's usual count onto `semester` (dates inside `window`).
@@ -889,6 +1059,13 @@ def recommend(
     A kind is only suggested for a semester whose season (Fall/Spring/Summer) it
     has been held in before (a Halloween party is not suggested in Spring);
     `any_season=True` switches that off.
+
+    Tailgate, Watch party and Away game are never laid out from history: they
+    follow `games` ({date | None, opponent, venue}): a tailgate on each home
+    game, a watch party on each away or neutral-site game (an Away game on each
+    neutral-site one), dated the game day, or flagged `date_tba` with the
+    window's last Saturday as a placeholder. No `games` -> none of those kinds.
+    Free outings (`profile.free_event`) are left out unless `include_free`.
 
     Weeks count from the usual start of the season (Spring = Jan 5, Fall = Aug
     15), the same anchor `build_profiles` uses, then are clamped into `window`.
@@ -915,7 +1092,9 @@ def recommend(
     target_season = None if any_season else _season_of_semester(semester)
     drafts = []
     for p in profiles:
-        if p.confidence < min_confidence:
+        if p.confidence < min_confidence or p.kind in GAME_KINDS:
+            continue
+        if p.free_event and not include_free:
             continue
         if target_season and p.seasons and target_season not in p.seasons:
             continue
@@ -969,7 +1148,10 @@ def recommend(
             reason=_reason(p), confidence=p.confidence, priority=round(priority, 4), profile=p,
             when_text=when, excluded_from_total=_excluded(p),
         ))
-    out.sort(key=lambda r: (r.event_date, r.key))
+    out.extend(_game_recommendations(
+        profiles, semester, window, _game_list(games, window), picked=picked_keys, dismissed=dismissed,
+        min_confidence=min_confidence, include_free=include_free))
+    out.sort(key=lambda r: (r.event_date, r.date_tba, r.key))
     return out
 
 

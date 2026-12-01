@@ -24,6 +24,13 @@ TERMS = pd.DataFrame({
 STARTS = {"Fall 2025": date(2025, 8, 15), "Spring 2026": date(2026, 1, 5), "Fall 2026": date(2026, 8, 15)}
 
 
+@pytest.fixture(autouse=True)
+def _free_outings_shown_by_default(monkeypatch):
+    """Most worlds here have no spending at all: show them, unless a test says include_free=False."""
+    real = er.recommend
+    monkeypatch.setattr(er, "recommend", lambda *a, **kw: real(*a, **{"include_free": True, **kw}))
+
+
 class World:
     """Builds events/links/transactions frames one event at a time."""
 
@@ -243,13 +250,36 @@ def test_one_off_old_kinds_are_left_out_but_recent_ones_stay():
     assert er.recommend(profiles, "Spring 2027", SPRING_27, min_confidence=0.99) == []
 
 
-def test_game_kinds_use_the_kind_as_title_and_mention_past_games():
+def test_game_kinds_follow_the_games_not_history():
     w = World()
     w.event("UF/Kentucky Tailgate", at("Fall 2025", 5, 5), attendance=50)
     w.event("UF/Florida State Tailgate", at("Fall 2026", 6, 5), attendance=70)
-    rec = er.recommend(w.profiles(), "Fall 2027", (date(2027, 8, 23), date(2027, 12, 10)))[0]
-    assert rec.title == "Tailgate" and rec.event_date.weekday() == 5
-    assert "Past games" in rec.reason and "Kentucky" in rec.reason
+    w.event("UF/Tennessee Watch Party", at("Fall 2026", 8, 5), attendance=30)
+    w.event("UF/Florida State Watch Party", at("Fall 2025", 8, 5), attendance=30)
+    window = (date(2027, 8, 23), date(2027, 12, 10))
+    profiles = w.profiles()
+    assert not [r for r in er.recommend(profiles, "Fall 2027", window) if r.kind in ("Tailgate", "Watch party")]
+    games = [{"date": date(2027, 9, 4), "opponent": "South Alabama", "venue": "home"},
+             {"date": None, "opponent": "Kentucky", "venue": "home"},
+             {"date": date(2027, 10, 9), "opponent": "Tennessee", "venue": "away"},
+             {"date": date(2027, 10, 30), "opponent": "Georgia", "venue": "neutral"},
+             {"date": date(2027, 11, 27), "opponent": "Florida State", "venue": "home"}]
+    recs = er.recommend(profiles, "Fall 2027", window, games=games)
+    tails = {r.title: r for r in recs if r.kind == "Tailgate"}
+    sa, ky, fsu = ("Tailgate \u00b7 vs South Alabama", "Tailgate \u00b7 vs Kentucky", "Tailgate \u00b7 vs Florida State")
+    assert set(tails) == {sa, ky, fsu}
+    assert tails[sa].event_date == date(2027, 9, 4) and not tails[sa].date_tba
+    tba = tails[ky]
+    assert tba.date_tba and tba.event_date == date(2027, 12, 4) and tba.event_date.weekday() == 5
+    assert "Date to be announced" in tba.as_planned_event()["note"]
+    watch = {r.title for r in recs if r.kind == "Watch party"}
+    assert watch == {"Watch party \u00b7 at Tennessee", "Watch party \u00b7 vs Georgia"}
+    # one tailgate a semester is usual: the rival ranks ahead of the non-conference game
+    assert tails[fsu].priority > tails[sa].priority
+    assert not [r for r in er.recommend(profiles, "Spring 2027", SPRING_27, any_season=True)
+                if r.kind in ("Tailgate", "Watch party")]
+    picked = pd.DataFrame({"event_date": ["2027-09-04"], "suggestion_key": [tails[sa].key]})
+    assert sa not in {r.title for r in er.recommend(profiles, "Fall 2027", window, games=games, planned=picked)}
 
 
 def test_dismissed_and_already_picked_keys_are_excluded():
@@ -258,7 +288,7 @@ def test_dismissed_and_already_picked_keys_are_excluded():
     recs = er.recommend(profiles, "Spring 2027", SPRING_27, planned=planned,
                         dismissed={"5|Spring 2027|GBM|2"})
     assert not [r for r in recs if r.kind == "GBM"]
-    assert any(r.kind == "Tailgate" for r in er.recommend(profiles, "Spring 2027", SPRING_27, any_season=True))
+    assert not any(r.kind == "Tailgate" for r in er.recommend(profiles, "Spring 2027", SPRING_27, any_season=True))
 
 
 def test_suggestions_avoid_planned_days_and_club_events():
@@ -401,9 +431,9 @@ def test_start_times_read_bare_hours_as_evening(cells, expected):
 
 def test_retired_budget_lines_still_count_toward_their_committee():
     w = World()
-    e = w.event("GBM", at("Fall 2025", 1), attendance=50)
-    w.spend(e, 100, category=8)           # Meeting Food, now Membership
-    assert by_kind(w.profiles(), "GBM").costed_events == 1
+    e = w.event("GBM", at("Fall 2025", 1), attendance=50, committee=6)
+    w.spend(e, 100, category=8)           # Meeting Food, now Operations
+    assert by_kind(w.profiles(committee=6), "GBM").costed_events == 1
 
 
 def test_thin_coverage_is_named_and_uses_each_costed_events_own_attendance():
@@ -579,7 +609,7 @@ def test_reason_is_plain_language():
     small = by_kind(_costed_world(costs=(100, 200)).profiles(), "GBM")
     assert "a rough guess" in er.recommend([small], "Spring 2027", SPRING_27)[0].reason
     none = by_kind(gbm_world().profiles(), "GBM")
-    assert "No spending is linked" in er.recommend([none], "Spring 2027", SPRING_27)[0].reason
+    assert "free outing" in er.recommend([none], "Spring 2027", SPRING_27)[0].reason
 
 
 def test_budget_total_leaves_out_unknown_and_suspect_costs():
@@ -632,3 +662,83 @@ def test_recommendation_properties_are_none_safe():
     assert bare.happens_level is None and bare.cost_level is None and bare.check_reason is None
     assert bare.cost_low is None and bare.cost_high is None and bare.excluded_from_total is False
     assert bare.when_text == ""
+
+
+def _spend_world(purpose="Meeting Food", per_semester=(300, 320, 340)):
+    """GBMs, two a semester over three semesters; spending only on a purpose, never linked to an event."""
+    w = World()
+    days = []
+    for sem in ("Fall 2025", "Spring 2026", "Fall 2026"):
+        days += [(sem, at(sem, 2)), (sem, at(sem, 4))]
+    for _sem, day in days:
+        w.event("GBM", day, attendance=50)
+    events, links, _ = w.frames()
+    rows = [{"transactionid": 100 + i, "transaction_date": (day + timedelta(days=1)).isoformat(),
+             "amount": -2 * per_semester[i], "budget_category": MEMBERSHIP, "purpose": purpose}
+            for i, (_sem, day) in enumerate(days[::2])]
+    return events, pd.DataFrame(columns=["transaction_id", "event_id", "status", "confidence"]), pd.DataFrame(rows)
+
+
+def estimate(profile):
+    return er.estimate_cost(profile.fixed_cost, profile.per_head_cost, profile.median_attendance)
+
+
+def test_line_based_cost_per_event_from_the_kinds_own_purpose():
+    events, links, txns = _spend_world()
+    gbm = by_kind(er.build_profiles(events, links, txns, TERMS, MEMBERSHIP, today=TODAY), "GBM")
+    assert gbm.costed_events == 6 and not gbm.free_event
+    assert gbm.line_basis and "Meeting Food" in gbm.line_basis and "3 semesters" in gbm.line_basis
+    assert 300 <= estimate(gbm) <= 340
+    assert 300 <= gbm.cost_low <= gbm.cost_high <= 340
+    rec = er.recommend([gbm], "Spring 2027", SPRING_27)[0]
+    assert "from Meeting Food spending" in rec.reason
+
+
+def test_line_costs_apply_only_to_their_own_purpose_and_committee_lines():
+    events, links, txns = _spend_world(purpose="Social Events")
+    gbm = by_kind(er.build_profiles(events, links, txns, TERMS, MEMBERSHIP, today=TODAY), "GBM")
+    assert gbm.line_basis is None and gbm.free_event
+    events, links, txns = _spend_world()
+    txns["budget_category"] = 3
+    gbm = by_kind(er.build_profiles(events, links, txns, TERMS, MEMBERSHIP, today=TODAY), "GBM")
+    assert gbm.line_basis is None
+
+
+def test_formal_and_semi_formal_split_by_season():
+    w = World()
+    w.event("Formal", at("Spring 2026", 8, 5), attendance=80)
+    w.event("Semi-formal", at("Fall 2025", 10, 5), attendance=80)
+    w.event("Semi-formal", at("Fall 2026", 10, 5), attendance=80)
+    events, links, _ = w.frames()
+    links = pd.DataFrame(columns=["transaction_id", "event_id", "status", "confidence"])
+    txns = pd.DataFrame([
+        {"transactionid": 1, "transaction_date": "2026-03-10", "amount": -4000, "budget_category": MEMBERSHIP, "purpose": "Formal"},
+        {"transactionid": 2, "transaction_date": "2025-11-01", "amount": -900, "budget_category": MEMBERSHIP, "purpose": "Formal"},
+        {"transactionid": 3, "transaction_date": "2026-11-01", "amount": -1100, "budget_category": MEMBERSHIP, "purpose": "Formal"}])
+    profiles = er.build_profiles(events, links, txns, TERMS, MEMBERSHIP, today=TODAY)
+    assert estimate(by_kind(profiles, "Formal")) == 4000
+    assert 900 <= estimate(by_kind(profiles, "Semi-formal")) <= 1100
+
+
+def test_events_with_no_spending_at_all_are_free_outings_left_out_by_default():
+    w = World()
+    for sem in ("Fall 2025", "Spring 2026", "Fall 2026"):
+        w.event("Basketball game", at(sem, 4, 5))
+        e = w.event("Bar tab", at(sem, 6))
+        w.spend(e, 120)
+    profiles = w.profiles()
+    assert by_kind(profiles, "Basketball game").free_event and not by_kind(profiles, "Bar tab").free_event
+    window = (date(2027, 8, 23), date(2027, 12, 10))
+
+    def kinds(**kw):
+        return {r.kind for r in er.recommend(profiles, "Fall 2027", window, any_season=True, **kw)}
+    assert "Basketball game" not in kinds(include_free=False)
+    assert "Basketball game" in kinds(include_free=True) and "Bar tab" in kinds(include_free=False)
+
+
+def test_a_gbm_is_never_dropped_as_another_committees_event():
+    w = World()
+    for sem in ("Fall 2025", "Spring 2026", "Fall 2026"):
+        w.event("Membership GBM: Marketing speaker", at(sem, 3), committee=6)
+        w.event("GBM", at(sem, 5), committee=6)
+    assert by_kind(w.profiles(committee=6), "GBM").occurrences >= 3

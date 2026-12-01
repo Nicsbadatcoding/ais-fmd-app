@@ -580,6 +580,19 @@ class Backend(ABC):
     ) -> UpdateResult:
         return self._unsupported("Saving planner settings")
 
+    def fetch_game_schedule(self, semester: str) -> pd.DataFrame:
+        return pd.DataFrame(columns=["semester", "game_date", "opponent", "venue", "sport", "note", "source",
+                                     "fetched_at", "updated_by"])
+
+    def save_game_schedule(self, semester: str, rows: list[dict], actor: str) -> UpdateResult:
+        return self._unsupported("Saving a game schedule")
+
+    def fetch_event_ideas(self, committee_id: int, season: str) -> pd.DataFrame:
+        return pd.DataFrame(columns=["committee_id", "season", "idea", "done", "source"])
+
+    def replace_event_ideas(self, committee_id: int, season: str, rows: list[dict], actor: str) -> UpdateResult:
+        return self._unsupported("Saving an idea list")
+
     def fetch_budget_requests(
         self, committee_ids: tuple[int, ...] | None = None, semester: str | None = None
     ) -> pd.DataFrame:

@@ -179,7 +179,7 @@ def infer_committee(title: str, audience: str | None, owner: str | None) -> int:
         return MARKETING
     # GBMs are run by Operations, whose card buys the meeting food (2026-12-01).
     # "Post-GBM" socials stay with Membership: those are the general-body socials.
-    if re.search(r"gbm", title_text) and not re.search(r"post gbm|after gbm|gbm after", title_text):
+    if re.search(r"(^| )gbm( |$)", title_text) and not re.search(r"post gbm|after gbm|gbm after", title_text):
         return OPERATIONS
     if "workshop" in audience_text or any(
         word in title_text for word in ("workshop", "networking", "headshot", "mixer", "info session")

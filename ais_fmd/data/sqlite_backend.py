@@ -486,6 +486,31 @@ CREATE TABLE IF NOT EXISTS event_plan_settings (
     updated_at     TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (committee_id, semester)
 );
+
+-- The semester's game days (2026-12-01), fetched once with an AI call or typed in
+-- by the treasurer; game_date NULL = date to be announced.
+CREATE TABLE IF NOT EXISTS game_schedule (
+    semester   TEXT NOT NULL,
+    game_date  TEXT,
+    opponent   TEXT NOT NULL,
+    venue      TEXT NOT NULL DEFAULT 'home',
+    sport      TEXT NOT NULL DEFAULT 'football',
+    note       TEXT,
+    source     TEXT NOT NULL DEFAULT 'manual',
+    fetched_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_by TEXT,
+    PRIMARY KEY (semester, opponent, sport)
+);
+
+-- Ideas from a committee's idea list sheet (2026-12-01).
+CREATE TABLE IF NOT EXISTS event_ideas (
+    committee_id INTEGER NOT NULL,
+    season       TEXT NOT NULL,
+    idea         TEXT NOT NULL,
+    done         INTEGER NOT NULL DEFAULT 0,
+    source       TEXT NOT NULL DEFAULT 'seed',
+    PRIMARY KEY (committee_id, season, idea)
+);
 """
 
 
@@ -1402,6 +1427,67 @@ class SqliteBackend(Backend):
                 )
                 connection.commit()
             result.updated = 1
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    def fetch_game_schedule(self, semester: str) -> pd.DataFrame:
+        return self._read(
+            "SELECT semester, game_date, opponent, venue, sport, note, source, fetched_at, updated_by "
+            "FROM game_schedule WHERE semester = ? ORDER BY game_date IS NULL, game_date, opponent",
+            (semester,),
+        )
+
+    def save_game_schedule(self, semester: str, rows: list[dict], actor: str) -> UpdateResult:
+        """Replace the semester's games with `rows` (game_date, opponent, venue, sport, note, source)."""
+        result = UpdateResult()
+        clean: dict[tuple[str, str], tuple] = {}
+        for row in rows:
+            opponent = " ".join(str(row.get("opponent") or "").split())[:60]
+            venue = str(row.get("venue") or "home").lower()
+            if not opponent or opponent.lower() in ("nan", "none"):
+                continue
+            if venue not in ("home", "away", "neutral"):
+                result.error = f"{opponent}: venue must be home, away or neutral."
+                return result
+            when = row.get("game_date")
+            when = None if when is None or str(when).strip() in ("", "NaT", "nan", "None") else str(when)[:10]
+            sport = str(row.get("sport") or "football").lower()
+            note = row.get("note")
+            note = None if note is None or str(note).strip() in ("", "nan", "None") else str(note)[:200]
+            clean[(opponent, sport)] = (semester, when, opponent, venue, sport, note,
+                                        str(row.get("source") or "manual"), actor)
+        try:
+            with self._connect() as connection:
+                connection.execute("DELETE FROM game_schedule WHERE semester = ?", (semester,))
+                connection.executemany(
+                    "INSERT INTO game_schedule (semester, game_date, opponent, venue, sport, note, source, updated_by) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", list(clean.values()))
+                connection.commit()
+            result.updated = len(clean)
+        except sqlite3.Error as exc:
+            result.error = f"{type(exc).__name__}: {exc}"
+        return result
+
+    def fetch_event_ideas(self, committee_id: int, season: str) -> pd.DataFrame:
+        return self._read(
+            "SELECT committee_id, season, idea, done, source FROM event_ideas "
+            "WHERE committee_id = ? AND season = ? ORDER BY rowid",
+            (int(committee_id), season),
+        )
+
+    def replace_event_ideas(self, committee_id: int, season: str, rows: list[dict], actor: str) -> UpdateResult:
+        result = UpdateResult()
+        try:
+            with self._connect() as connection:
+                connection.execute("DELETE FROM event_ideas WHERE committee_id = ? AND season = ?",
+                                   (int(committee_id), season))
+                connection.executemany(
+                    "INSERT OR REPLACE INTO event_ideas (committee_id, season, idea, done, source) VALUES (?, ?, ?, ?, ?)",
+                    [(int(committee_id), season, str(r["idea"])[:200], 1 if r.get("done") else 0,
+                      str(r.get("source") or "seed")) for r in rows if str(r.get("idea") or "").strip()])
+                connection.commit()
+            result.updated = len(rows)
         except sqlite3.Error as exc:
             result.error = f"{type(exc).__name__}: {exc}"
         return result

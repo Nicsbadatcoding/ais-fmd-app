@@ -542,7 +542,7 @@ def infer_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
 # The reason starts "Likely: " so screens can show these dashed and tell them
 # from tier 1. They are proposals for a VP to confirm; confirming upgrades them.
 
-TIER2_COMMITTEES = {5, 7}
+TIER2_COMMITTEES = {5, 6, 7}  # 6: Operations runs GBMs and buys their food (2026-12-01)
 TIER2_MERCHANTS: dict[str, tuple[str, ...]] = {
     "food": MERCHANT_KINDS["food"] + ("panda express", "piesano", "huey magoo", "mi apa", "chick fil a",
                                       "instacart", "ezcater", "doordash", "grubhub", "bagel", "grill",
@@ -644,6 +644,86 @@ def infer_likely_links(backend: SqliteBackend) -> tuple[list[dict], dict]:
 
 # --- (d) summary --------------------------------------------------------------------
 
+# --- (d) game days and the idea list ------------------------------------------------
+
+ACTOR_GAMES = "seed:game_schedule"
+IDEA_SHEET = "Fall Idea List"
+FALL_2027_NOTE = "Partial; full 2027 schedule not published (2026-12-01)"
+# UF's published 2027 games so far: (date or None for "not announced yet", opponent, venue, note)
+FALL_2027_GAMES = [
+    ("2027-09-04", "South Alabama", "home", None),
+    ("2027-09-11", "Charleston Southern", "home", None),
+    (None, "LSU", "home", None),
+    (None, "Kentucky", "home", None),
+    (None, "Tennessee", "away", None),
+    (None, "Georgia", "neutral", "Tampa"),
+    ("2027-11-27", "Florida State", "home", None),
+]
+
+
+def fall_2026_games(backend: SqliteBackend) -> list[dict]:
+    """Last fall's real games, read off the club calendar: a tailgate was a home game, a watch party an away one."""
+    from ais_fmd.domain.event_ideas import event_kind
+    events = backend.fetch_events()
+    rows: dict[str, dict] = {}
+    if events.empty:
+        return []
+    for when, title in zip(events["event_date"].astype(str), events["title"].astype(str)):
+        if not ("2026-08-15" <= when[:10] <= "2026-12-15"):
+            continue
+        kind, opponent = event_kind(title)
+        opponent = (opponent or "").strip()
+        if kind not in ("Tailgate", "Watch party", "Away game") or not opponent:
+            continue
+        venue = "home" if kind == "Tailgate" else "away"
+        if re.search(r"florida\s*georgia|georgia", opponent, re.I):
+            opponent, venue = "Georgia", "neutral"
+        name = " ".join(w if w.isupper() else w.capitalize() for w in opponent.split())
+        rows.setdefault(name.lower(), {"game_date": when[:10], "opponent": name, "venue": venue,
+                                       "sport": "football", "note": f"From the club calendar: {title}"[:200],
+                                       "source": "seed"})
+    return sorted(rows.values(), key=lambda r: r["game_date"])
+
+
+def read_idea_list(schedules: Path) -> list[dict]:
+    """The Membership workbook's 'Fall Idea List' sheet: one row per idea, with whether it was done."""
+    rows: list[dict] = []
+    for path in sorted(schedules.glob("membership_*.xlsx"), reverse=True):
+        try:
+            frame = pd.read_excel(path, sheet_name=IDEA_SHEET, header=1)
+        except Exception:  # noqa: BLE001 - no such sheet in that workbook
+            continue
+        frame.columns = [str(c).strip().lower() for c in frame.columns]
+        if "idea" not in frame.columns:
+            continue
+        done_col = next((c for c in frame.columns if c.startswith("have we done")), None)
+        for _, row in frame.iterrows():
+            idea = " ".join(str(row.get("idea") or "").split())
+            if not idea or idea.lower() == "nan":
+                continue
+            done = bool(row.get(done_col)) if done_col and not pd.isna(row.get(done_col)) else False
+            rows.append({"idea": idea, "done": done, "source": "seed"})
+        break
+    return rows
+
+
+def seed_games_and_ideas(backend: SqliteBackend, sources: Path) -> list[str]:
+    """Save Fall 2026 (from the calendar) and Fall 2027 (as published) schedules, and the Membership idea list."""
+    notes: list[str] = []
+    saved = backend.save_game_schedule("Fall 2026", fall_2026_games(backend), ACTOR_GAMES)
+    notes.append(f"game days   : Fall 2026 {saved.updated} from the club calendar" + (f" ({saved.error})" if saved.error else ""))
+    rows = [{"game_date": d, "opponent": o, "venue": v, "sport": "football",
+             "note": " ; ".join(x for x in (n, None if d else "Date to be announced", FALL_2027_NOTE) if x)[:200],
+             "source": "seed"} for d, o, v, n in FALL_2027_GAMES]
+    saved = backend.save_game_schedule("Fall 2027", rows, ACTOR_GAMES)
+    notes.append(f"game days   : Fall 2027 {saved.updated} published so far" + (f" ({saved.error})" if saved.error else ""))
+    ideas = read_idea_list(sources / "schedules")
+    stored = backend.replace_event_ideas(5, "Fall", ideas, ACTOR_GAMES)
+    notes.append(f"idea list   : {len(ideas)} Membership ideas ({sum(1 for i in ideas if not i['done'])} not done yet)"
+                 + (f" ({stored.error})" if stored.error else ""))
+    return notes
+
+
 def print_summary(backend: SqliteBackend) -> None:
     events, links = backend.fetch_events(), backend.fetch_event_links()
     transactions = backend.fetch_transactions()
@@ -692,6 +772,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="only apply migration 017's retired-line fold to the sandbox DB, then exit")
     parser.add_argument("--skip-fold", action="store_true",
                         help="do not run the fold as step 0 (the seed runs it by default)")
+    parser.add_argument("--games", action="store_true",
+                        help="only seed the Fall 2026/2027 game schedules and the Membership idea list, then exit")
     parser.add_argument("--build-headcounts", metavar="FORMS_DIR",
                         help="write form_headcounts.json from a folder of '<form title>.csv' exports, then exit")
     args = parser.parse_args(argv)
@@ -707,6 +789,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {len(rows)} headcounts to {sources / 'form_headcounts.json'}")
         for note in notes:
             print("  note:", note)
+        return 0
+
+    if args.games:
+        for line in seed_games_and_ideas(backend, sources):
+            print(line)
         return 0
 
     if args.fold_retired_lines:
@@ -751,6 +838,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"likely links: {stored2.updated} new tier-2 proposals (confidence 0.35-0.5), "
           f"{stored2.unchanged} already linked; dropped {dropped2 or 'none'}")
+    for line in seed_games_and_ideas(backend, sources):
+        print(line)
     print_summary(backend)
     return 0
 

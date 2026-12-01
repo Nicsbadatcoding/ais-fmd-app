@@ -58,7 +58,7 @@ STALE_RUN_MINUTES = 15
 
 # "explain" (2026-11-27): the Plan view's "Explain this suggestion" (domain/event_explain.py),
 # metered under the same monthly cap. Live needs migration 019's CHECK update first.
-PURPOSES = ("categorize", "spend_review", "explain")
+PURPOSES = ("categorize", "spend_review", "explain", "schedule")
 RUNNING, DONE, FAILED, ABANDONED = "running", "done", "failed", "abandoned"
 
 

@@ -85,10 +85,44 @@ ALTER TABLE public.event_link_rejections ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.event_link_rejections FROM anon, authenticated;
 GRANT ALL ON public.event_link_rejections TO service_role;
 
--- llm_runs.purpose: allow 'explain' (the Plan view's "Explain this suggestion",
--- metered under the same monthly cap; domain/categorize/metering.PURPOSES).
+-- The semester's game days: fetched once by the treasurer (AI call) or typed in.
+-- game_date NULL means the date has not been announced.
+CREATE TABLE IF NOT EXISTS public.game_schedule (
+    semester   text NOT NULL,
+    game_date  date,
+    opponent   text NOT NULL CHECK (char_length(opponent) <= 60),
+    venue      text NOT NULL DEFAULT 'home' CHECK (venue IN ('home', 'away', 'neutral')),
+    sport      text NOT NULL DEFAULT 'football',
+    note       text CHECK (note IS NULL OR char_length(note) <= 200),
+    source     text NOT NULL DEFAULT 'manual' CHECK (source IN ('ai', 'manual', 'seed')),
+    fetched_at timestamptz DEFAULT now(),
+    updated_by text,
+    PRIMARY KEY (semester, opponent, sport)
+);
+
+ALTER TABLE public.game_schedule ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.game_schedule FROM anon, authenticated;
+GRANT ALL ON public.game_schedule TO service_role;
+
+-- Ideas from a committee's idea-list sheet, shown on the Plan view as manual adds.
+CREATE TABLE IF NOT EXISTS public.event_ideas (
+    committee_id integer NOT NULL,
+    season       text NOT NULL,
+    idea         text NOT NULL,
+    done         boolean NOT NULL DEFAULT false,
+    source       text NOT NULL DEFAULT 'seed',
+    PRIMARY KEY (committee_id, season, idea)
+);
+
+ALTER TABLE public.event_ideas ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.event_ideas FROM anon, authenticated;
+GRANT ALL ON public.event_ideas TO service_role;
+
+-- llm_runs.purpose: allow 'explain' (the Plan view's "Explain this suggestion")
+-- and 'schedule' (the game-day fetch), metered under the same monthly cap;
+-- domain/categorize/metering.PURPOSES.
 ALTER TABLE public.llm_runs DROP CONSTRAINT IF EXISTS llm_runs_purpose_check;
 ALTER TABLE public.llm_runs ADD CONSTRAINT llm_runs_purpose_check
-    CHECK (purpose IN ('categorize', 'spend_review', 'explain'));
+    CHECK (purpose IN ('categorize', 'spend_review', 'explain', 'schedule'));
 
 COMMIT;

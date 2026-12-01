@@ -196,9 +196,9 @@ def test_f6_parse_accepts_bare_ids_and_names():
     assert parse_committee_label(4) == 4
     assert parse_committee_label("President") == 4
     # Retired line 8 (Meeting Food) folds into Membership (5), by id or by name.
-    assert parse_committee_label("8") == 5
-    assert parse_committee_label(8) == 5
-    assert parse_committee_label("Meeting Food") == 5
+    assert parse_committee_label("8") == 6
+    assert parse_committee_label(8) == 6
+    assert parse_committee_label("Meeting Food") == 6
 
 
 # --- F13: account labels -----------------------------------------------------

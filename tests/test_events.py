@@ -44,7 +44,7 @@ def test_reads_events_by_header_and_skips_week_rows_and_idea_sheets():
     assert [e.title for e in result.events] == ["Brunch at 4th Ave", "GBM # 1", "Workshop #1:"]
     brunch, gbm, workshop = result.events
     assert brunch.start_time == "12:00" and brunch.attendance == 22 and brunch.term_id == "FA26"
-    assert gbm.committee_id == ev.MEMBERSHIP
+    assert gbm.committee_id == ev.OPERATIONS  # GBMs are Operations' (2026-12-01)
     assert workshop.event_date == date(2026, 9, 24)
     assert workshop.committee_id == ev.PROFESSIONAL_DEVELOPMENT
     assert result.sheets_read == ["Fall 2026"]

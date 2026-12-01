@@ -814,6 +814,35 @@ def save_event_plan_settings(
     return result
 
 @st.cache_data(ttl=60, show_spinner=False)
+def _game_schedule(version: int, semester: str) -> pd.DataFrame:
+    return backend().fetch_game_schedule(semester)
+
+
+def load_game_schedule(semester: str) -> pd.DataFrame:
+    """The semester's games (game_date NULL = date to be announced); empty when none are saved."""
+    return _game_schedule(data_version(), semester).copy()
+
+
+@_blocked_when_read_only(_update_refusal)
+def save_game_schedule(semester: str, rows: list[dict], actor: str) -> UpdateResult:
+    """Replace the semester's games. Treasurer-only is enforced by the page."""
+    result = backend().save_game_schedule(semester, rows, actor)
+    if result.updated:
+        invalidate()
+    return result
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _event_ideas(version: int, committee_id: int, season: str) -> pd.DataFrame:
+    return backend().fetch_event_ideas(committee_id, season)
+
+
+def load_event_ideas(committee_id: int, season: str) -> pd.DataFrame:
+    """A committee's idea list for a season (idea, done); empty when none was loaded."""
+    return _event_ideas(data_version(), int(committee_id), season).copy()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
 def _budget_requests(
     version: int, committee_ids: tuple[int, ...] | None, semester: str | None
 ) -> pd.DataFrame:

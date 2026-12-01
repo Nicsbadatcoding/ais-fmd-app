@@ -221,7 +221,7 @@ def _add_charge(backend, details, amount, day, category):
 def test_tier_two_proposes_a_dim_likely_link_and_never_touches_existing_ones(world):
     backend, sources = world
     _seed_events(backend, sources)
-    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/03 RAISING CANES", -50.0, "2024-09-03", 5)
+    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/03 RAISING CANES", -50.0, "2024-09-03", 6)  # Operations: GBM food (2026-12-01)
     tier1, dropped = seed.infer_links(backend)
     assert dropped.get("date and committee only", 0) >= 1  # tier 1 won't defend it
     backend.record_inferred_links(tier1, seed.ACTOR_LINKS)
@@ -249,9 +249,9 @@ def test_tier_two_skips_ledger_rows_and_ties(world):
     assert seed.infer_likely_links(backend)[0] == []
     # a second food event on the same day as GBM 2 ties it: no proposal
     extra = seed.Event(event_date=pd.Timestamp("2024-09-04").date(), title="Coffee Meeting", term_id="FA24",
-                       committee_id=5, source="t")
+                       committee_id=6, source="t")
     backend.sync_events([extra.as_row()], "t")
-    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/04 RAISING CANES", -20.0, "2024-09-04", 5)
+    _add_charge(backend, "PURCHASE AUTHORIZED ON 09/04 RAISING CANES", -20.0, "2024-09-04", 6)
     assert seed.infer_likely_links(backend)[0] == []
 
 
@@ -269,13 +269,13 @@ def test_fold_moves_retired_lines_adds_budgets_and_is_idempotent(world):
     assert first["transactions"] == {"8 Meeting Food -> 6": 1, "18 Formal -> 5": 1}
     assert first["budget_rows"] == 2 and first["budgets_added"] == 500.0
     txns = backend.fetch_transactions().set_index("details")
-    assert int(txns.loc["PUBLIX", "budget_category"]) == 5 and txns.loc["PUBLIX", "purpose"] == "Meeting Food"
+    assert int(txns.loc["PUBLIX", "budget_category"]) == 6 and txns.loc["PUBLIX", "purpose"] == "Meeting Food"
     assert int(txns.loc["THE GROVE", "budget_category"]) == 5 and txns.loc["THE GROVE", "purpose"] == "Kept note"
     with backend._connect() as connection:  # noqa: SLF001
         rows = dict(connection.execute("SELECT committeeid, budget_amount FROM committeebudgets WHERE termid='FA24'").fetchall())
         ids = {r[0] for r in connection.execute("SELECT CommitteeID FROM committees")}
         audits = connection.execute("SELECT COUNT(*) FROM transaction_audit WHERE action = 'fold_retired_lines'").fetchone()[0]
-    assert rows == {5: 1500.0, 7: 50.0} and not ({8, 12, 13, 14, 15, 16, 18} & ids) and audits == 1
+    assert rows == {5: 1200.0, 6: 300.0, 7: 50.0} and not ({8, 12, 13, 14, 15, 16, 18} & ids) and audits == 1
 
     second = seed.fold_retired_lines(backend)
     assert second["transactions"] == {} and second["budget_rows"] == 0
