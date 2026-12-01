@@ -193,15 +193,17 @@ def default_month(
     transactions: pd.DataFrame, events: pd.DataFrame, today: date | None = None
 ) -> tuple[int, int]:
     """
-    The current month, or the most recent month with anything in it when this
-    one is empty (the start of a month, before anything has posted).
+    The current month, or the most recent month with charges in it when this
+    one has none yet (the start of a month, before anything has posted).
+    Charges decide it, not events: a month with only upcoming events and no
+    charges has nothing to confirm (2026-12-01). Events are the fallback.
     """
     today = today or date.today()
     days: list[date] = []
-    if events is not None and not events.empty:
-        days += [d for d in pd.to_datetime(events["event_date"], errors="coerce").dt.date if pd.notna(d)]
     if transactions is not None and not transactions.empty:
         days += [d for d in pd.to_datetime(transactions["transaction_date"], errors="coerce").dt.date if pd.notna(d)]
+    if not days and events is not None and not events.empty:
+        days += [d for d in pd.to_datetime(events["event_date"], errors="coerce").dt.date if pd.notna(d)]
     if not days or any((d.year, d.month) == (today.year, today.month) for d in days):
         return today.year, today.month
     past = [d for d in days if d <= today]

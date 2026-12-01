@@ -256,8 +256,16 @@ def _history_lines(charge_id: int) -> list[str]:
         return None
 
     lines = []
-    for row in frame.to_dict("records")[-5:]:
-        action = str(pick(row, ("action", "event", "change", "kind")) or "Changed").replace("_", " ")
+    # load_link_history is newest first; its text is old_value -> new_value
+    # ("inferred" -> "confirmed: GBM (2026-11-05)", "unlinked: <reason>", "disputed").
+    for row in frame.to_dict("records")[:5]:
+        after, before = pick(row, ("new_value",)), pick(row, ("old_value",))
+        if after:
+            action = str(after)
+        elif before:
+            action = f"unlinked from {before}"
+        else:
+            action = str(pick(row, ("action", "event", "change", "kind")) or "Changed").replace("_", " ")
         who = pick(row, ("actor", "by", "changed_by", "user", "linked_by"))
         when = pd.to_datetime(pick(row, ("at", "changed_at", "created_at", "timestamp", "rejected_at")), errors="coerce")
         why = pick(row, ("reason", "note"))
