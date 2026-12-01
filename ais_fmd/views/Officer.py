@@ -99,6 +99,11 @@ line_ids = vp_committees.budget_ids_for(committee_id)
 line_names = [committee_name(cid) for cid in line_ids]
 chosen_name = vp_committees.title_for(committee_id)
 
+if identity.committee_scoped:
+    from ais_fmd.ui import charges_nudge
+
+    charges_nudge.banner(committee_id, bundle.transactions, key="officer_nudge_review")
+
 with controls[1]:
     semester = st.selectbox(
         "Semester",

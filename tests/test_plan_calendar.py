@@ -50,9 +50,10 @@ def test_each_state_gets_its_own_class_and_only_suggestions_get_a_plus():
 def test_ghosts_are_drawn_dashed_and_see_through_but_planned_chips_are_solid():
     css = cal.css()
     ghost = re.search(r"\.pc-chip\.is-suggested[^{]*\{([^}]*)\}", css).group(1)
-    assert "dashed" in ghost and "opacity:.72" in ghost and "var(--c)" not in ghost
+    assert "dashed" in ghost and "opacity" not in ghost and "var(--c)" not in ghost
     over = re.search(r"^\.pc-chip\.is-suggested_over_budget \{([^}]*)\}", css, re.M).group(1)
-    assert float(re.search(r"opacity:([.\d]+)", over).group(1)) < 0.72, "over budget is greyer than a plain ghost"
+    assert "dotted" in over and theme.tokens().WARNING in over and "opacity" not in over
+    assert "font-style:italic" in css and "width:24px" in css.split(".pc-pick {")[1].split("}")[0]
     planned = re.search(r"\.pc-chip\.is-planned \{([^}]*)\}", css).group(1)
     assert "dashed" not in planned and "opacity" not in planned
 
@@ -61,8 +62,13 @@ def test_planned_and_suggested_chips_drag_but_club_chips_do_not():
     markup = cal.build_markup(MONTH, [_item("p:1", cal.PLANNED), _item("s:a", cal.SUGGESTED), _item("c:9", cal.CLUB)],
                               today=TODAY)
     assert 'draggable="true"' in _chip(markup, "p:1") and 'draggable="true"' in _chip(markup, "s:a")
-    assert "draggable" not in _chip(markup, "c:9") and "tabindex" not in _chip(markup, "c:9")
-    assert 'tabindex="0"' in _chip(markup, "p:1"), "focusable for the arrow-key fallback"
+    assert "draggable" not in _chip(markup, "c:9") and 'tabindex="-1"' in _chip(markup, "c:9")
+    assert 'tabindex="0"' in _chip(markup, "p:1"), "the one roving tab stop"
+    assert 'tabindex="-1"' in _chip(markup, "s:a") and 'role="button"' in _chip(markup, "p:1")
+    assert 'aria-roledescription="draggable event"' in _chip(markup, "p:1")
+    assert 'aria-label="Suggested: GBM, Fri Feb 12, $300 · ~50 people.' in _chip(markup, "s:a")
+    assert 'aria-label="Club calendar (read only)' in _chip(markup, "c:9")
+    assert 'role="group" aria-label="Friday, February 12"' in markup and "Wednesday, February 10, today" in markup
 
 
 def test_a_read_only_calendar_has_nothing_to_drag_or_pick():
@@ -83,7 +89,7 @@ def test_chips_sit_on_their_day_in_order_and_the_phone_list_repeats_them():
         _item("c:1", cal.CLUB, title="Aaa club"), _item("s:1", cal.SUGGESTED, title="Mmm"),
         _item("p:1", cal.PLANNED, title="Zzz"), _item("p:2", cal.PLANNED, day=date(2027, 3, 1), title="Next month"),
     ], today=TODAY)
-    day = re.search(r'<div class="pc-day" data-date="2027-02-12">.*?</div></div>|<div class="pc-day" data-date="2027-02-12">.*?(?=<div class="pc-day|<div class="pc-agenda)',
+    day = re.search(r'<div class="pc-day" data-date="2027-02-12"[^>]*>.*?(?=<div class="pc-day|<div class="pc-agenda)',
                     markup, re.S).group(0)
     assert day.index("Zzz") < day.index("Mmm") < day.index("Aaa club"), "planned, then ghosts, then the club's"
     agenda = markup[markup.index('<div class="pc-agenda">'):]
@@ -164,3 +170,11 @@ def test_the_legend_names_all_four_chip_styles_in_the_current_theme(monkeypatch)
     assert all(word in legend for word in ("Planned", "Suggested", "Over budget", "Club calendar"))
     monkeypatch.setattr(theme, "is_dark", lambda: True)
     assert theme.DARK.INK_SOFT in cal.legend_markup() and theme.LIGHT.INK_SOFT not in cal.legend_markup()
+
+
+def test_no_cost_chips_get_the_amber_dot_and_the_announcement_reaches_the_component():
+    item = cal.CalendarItem("s:z", date(2027, 2, 12), "Formal", meta="No cost yet", state=cal.SUGGESTED, warn=True,
+                            detail="no cost yet")
+    chip = _chip(cal.build_markup(MONTH, [item], today=TODAY), "s:z")
+    assert 'class="pc-dot"' in chip and "No cost yet" in chip and "no cost yet" in chip
+    assert "ais-plan-live" in cal._JS and "data.announce" in cal._JS and "altKey" in cal._JS

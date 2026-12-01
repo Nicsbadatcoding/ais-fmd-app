@@ -163,7 +163,8 @@ def _rerun_part() -> None:
 
 def _done(message: str, *, from_dialog: bool = False, refocus: int | None = None) -> None:
     """Close the loop: a toast, a spoken line, focus back on the charge. A dialog needs a full rerun to close."""
-    if from_dialog or _in_fragment_run():
+    from streamlit import runtime
+    if from_dialog or (runtime.exists() and _in_fragment_run()):
         st.toast(message)
     else:
         st.session_state[TOAST_KEY] = message   # shown after the fragment returns (a toast inside one, in a full run, confuses the test runner)
@@ -208,7 +209,8 @@ def _link(charge: cl.ChargeItem, event_id: int, *, from_dialog: bool = False) ->
         st.session_state[UNDO_KEY] = {"tid": charge.id, "event_id": charge.event_id, "text": f"moving {charge.label} to {_event_title(event_id)}"}
     else:
         st.session_state.pop(UNDO_KEY, None)
-    st.session_state[SELECTED_KEY] = charge.id
+    if from_dialog:
+        st.session_state[SELECTED_KEY] = charge.id
     _done(f"Linked {charge.label} to {_event_name(int(event_id))}.", from_dialog=from_dialog, refocus=charge.id)
 
 
@@ -643,6 +645,8 @@ def _charges_area() -> None:
 
     # --- The selected charge: a dialog over the map
     shown = full.charges.get(selected) if selected is not None else None
+    if st.session_state.get(FULL_RERUN_KEY):
+        return   # a full rerun is already queued; don't open a dialog we are about to redraw
     if shown is None:
         shell.say("Click a charge to see why it was matched and to confirm it, say \"Not this event\", or link it."
                   + ("" if can_act else " You have view-only access, so there is nothing to change."), caption=True)
@@ -654,6 +658,9 @@ def _charges_area() -> None:
 
 _charges_area()
 if st.session_state.get(TOAST_KEY):
-    st.toast(st.session_state.pop(TOAST_KEY))
+    _late = st.session_state.pop(TOAST_KEY)
+    from streamlit import runtime as _rt
+    if _rt.exists():   # (the headless test runner can't place a toast made outside the fragment)
+        st.toast(_late)
 if st.session_state.pop(FULL_RERUN_KEY, None):
     st.rerun()

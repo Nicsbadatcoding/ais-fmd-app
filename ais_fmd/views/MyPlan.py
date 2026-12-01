@@ -76,6 +76,11 @@ title = vp_committees.title_for(committee_id)
 can_edit = identity.committee_scoped
 own = (int(committee_id),)
 
+from ais_fmd.ui import charges_nudge  # noqa: E402
+
+if identity.committee_scoped:
+    charges_nudge.banner(committee_id, bundle.transactions, key="plan_nudge_review")
+
 charges = bundle.transactions
 charges = charges[charges["budget_category"].isin(line_ids)] if not charges.empty else charges
 
@@ -463,7 +468,12 @@ else:
             help="100% means about the same as usual. Move it if you expect a bigger or smaller term.",
         )
         estimate = plan.scaled_estimate(guess["typical"], percent)
-        shell.say(f"Rough estimate: {format_currency(estimate)}.", caption=True)
+        shell.say(
+            f"Rough estimate of what {upcoming} will cost: {format_currency(estimate)}. "
+            "This is a forecast of spending, not a budget; the treasurer sets the budget, "
+            "and Events → Plan plans against it.",
+            caption=True,
+        )
 
     saved = _load(repo.load_plan_lines, own, upcoming)
     if saved is None:

@@ -79,6 +79,14 @@ def _button(app, label_start):
     return next(b for b in app.button if b.label.startswith(label_start))
 
 
+def _first(app, key_start):
+    return next(b for b in app.button if b.key and b.key.startswith(key_start))
+
+
+def _caption(app) -> str:
+    return " ".join(str(c.value) for c in app.caption)
+
+
 def _cards(app):
     return [b.key for b in app.button if b.key and b.key.startswith("event_plan_pick_")]
 
@@ -116,7 +124,7 @@ def test_picking_a_suggestion_saves_it_with_its_source_and_it_leaves_the_list(se
     semester = _semester(app)
     # Change the headcount first: the saved cost is fixed + per head x people.
     next(n for n in app.number_input if n.key.startswith("event_plan_people_")).set_value(60).run()
-    _button(app, "Add to plan").click().run()
+    _first(app, "event_plan_pick_").click().run()
     assert_clean(app, "after picking")
     saved = _saved(semester)
     assert len(saved) == 1
@@ -131,13 +139,13 @@ def test_dismissing_sticks_across_sessions_and_can_be_restored(seeded_db, use_db
     use_db(seeded_db)
     app = run_as(OFFICER, MEMBERSHIP)
     semester = _semester(app)
-    next(b for b in app.button if b.label == "Dismiss").click().run()
+    _first(app, "event_plan_skip_").click().run()
     assert_clean(app, "after dismissing")
     assert SqliteBackend().fetch_event_plan_settings(MEMBERSHIP, semester)["dismissed_keys"] == [
         f"{MEMBERSHIP}|{semester}|GBM|1"]
     fresh = run_as(OFFICER, MEMBERSHIP)
     assert len(_cards(fresh)) == 2
-    _button(fresh, "Restore dismissed").click().run()
+    _button(fresh, "Restore skipped").click().run()
     assert SqliteBackend().fetch_event_plan_settings(MEMBERSHIP, semester)["dismissed_keys"] == []
 
 
@@ -146,13 +154,16 @@ def test_the_budget_bar_adds_up_and_follows_a_suggestions_headcount(seeded_db, u
     app = run_as(OFFICER, MEMBERSHIP)
     semester = _semester(app)
     app.number_input(key=f"event_plan_assumed_{MEMBERSHIP}_{semester}").set_value(1000.0).run()
-    values = {m.label: m.value for m in app.metric}
+    text = _caption(app).replace("\\", "")
     # Target 80% of $1,000 = $800: GBM $300 and Social $200 fit, the $2,500 Formal does not.
-    assert values["Budget"] == "$1,000" and values["Target (80%)"] == "$800"
-    assert values["Suggestions that fit"] == "$500" and values["Wiggle room for extras"] == "$200"
-    assert values["Still to plan"] == "$300"
+    assert "Budget $1,000, assumed" in text and "Target 80% = $800" in text
+    assert "Suggestions that fit $500" in text and "Still to plan $300" in text
+    bar = next(m for m in app.markdown if 'role="img"' in str(m.value))
+    html = str(bar.value)
+    assert "Keep free &#36;200" in html and "Target 80%" in html and "assumed" in html
+    assert not any(m.label == "Budget" for m in app.metric), "the six-metric row is one caption now"
     next(n for n in app.number_input if n.key.startswith("event_plan_people_")).set_value(100).run()
-    assert {m.label: m.value for m in app.metric}["Suggestions that fit"] == "$700"
+    assert "Suggestions that fit $700" in _caption(app).replace("\\", "")
 
 
 def test_the_share_slider_is_saved(seeded_db, use_db, fixed_recommender):
@@ -167,7 +178,7 @@ def test_dragging_a_planned_chip_saves_only_the_new_date(seeded_db, use_db, fixe
     use_db(seeded_db)
     app = run_as(OFFICER, MEMBERSHIP)
     semester = _semester(app)
-    _button(app, "Add to plan").click().run()
+    _first(app, "event_plan_pick_").click().run()
     row = _saved(semester).iloc[0]
     target = (pd.to_datetime(row["event_date"]).date() + timedelta(days=3)).isoformat()
     app.session_state["event_plan_inject"] = _trigger(type="move", id=f"p:{int(row['planned_event_id'])}", date=target)
@@ -196,7 +207,7 @@ def test_dropping_outside_the_semester_is_refused(seeded_db, use_db, fixed_recom
     use_db(seeded_db)
     app = run_as(OFFICER, MEMBERSHIP)
     semester = _semester(app)
-    _button(app, "Add to plan").click().run()
+    _first(app, "event_plan_pick_").click().run()
     row = _saved(semester).iloc[0]
     app.session_state["event_plan_inject"] = _trigger(type="move", id=f"p:{int(row['planned_event_id'])}", date="2020-01-01")
     app.run()
@@ -207,7 +218,7 @@ def test_the_editor_dialog_saves_every_field_and_delete_asks_first(seeded_db, us
     use_db(seeded_db)
     app = run_as(OFFICER, MEMBERSHIP)
     semester = _semester(app)
-    _button(app, "Add to plan").click().run()
+    _first(app, "event_plan_pick_").click().run()
     planned_id = str(int(_saved(semester).iloc[0]["planned_event_id"]))
     target = ("planned", planned_id)
     app = _open_dialog(app, target).run()
@@ -229,7 +240,7 @@ def test_the_editor_dialog_saves_every_field_and_delete_asks_first(seeded_db, us
     next(b for b in app.button if b.key == prefix + "delete").click().run()
     assert len(_saved(semester)) == 1, "asked first, nothing deleted yet"
     app = _open_dialog(app, target).run()  # a real dialog redraws itself; a test run has to ask again
-    assert any("can't be undone" in str(w.value) for w in app.warning)
+    assert any("Delete Kickoff GBM?" in str(w.value) for w in app.warning)
     _open_dialog(app, target)
     next(b for b in app.button if b.key == prefix + "yes").click().run()
     assert _saved(semester).empty
@@ -269,7 +280,7 @@ def test_add_all_that_fit_adds_only_what_fits_the_budget(seeded_db, use_db, fixe
     app.number_input(key=f"event_plan_assumed_{MEMBERSHIP}_{semester}").set_value(1000.0).run()
     _button(app, "Add all that fit").click().run()
     assert _saved(semester).empty, "asks once before adding"
-    assert any(r"Add 2 events, about \$500" in str(w.value) for w in app.warning)
+    assert any(r"Adds 2 events, \$500." in str(w.value) for w in app.warning)
     _button(app, "Yes, add them").click().run()
     assert sorted(_saved(semester)["title"]) == ["GBM", "Social"]
 
@@ -279,7 +290,7 @@ def test_a_vp_plans_only_their_own_committee(seeded_db, use_db, fixed_recommende
     app = run_as(OFFICER, CONSULTING)
     semester = _semester(app)
     assert all(s.key != "event_plan_committee" for s in app.selectbox), "a VP gets no committee picker"
-    _button(app, "Add to plan").click().run()
+    _first(app, "event_plan_pick_").click().run()
     assert len(_saved(semester, CONSULTING)) == 1 and _saved(semester, MEMBERSHIP).empty
     # Even asked directly, the write layer refuses another committee's plan.
     result, _ = repo.save_planned_event(MEMBERSHIP, semester, {"title": "Sneaky"}, (CONSULTING,), "vp@sandbox.local")
@@ -291,7 +302,7 @@ def test_the_president_can_look_but_not_change(seeded_db, use_db, fixed_recommen
     app = run_as(auth.Role.PRESIDENT)
     assert_clean(app, "Plan as the President")
     assert app.selectbox(key="event_plan_committee") is not None, "the president picks a committee"
-    assert all(b.disabled for b in app.button if b.label in ("Dismiss", "Add to plan"))
+    assert all(b.disabled for b in app.button if b.key and b.key.startswith(("event_plan_pick_", "event_plan_skip_")))
     assert not any(b.label == "Add event" for b in app.button)
     semester = _semester(app)
     day = (event_ideas.guess_window(semester)[0] + timedelta(days=5)).isoformat()
@@ -306,7 +317,7 @@ def test_the_treasurer_can_plan_any_vp_committee(seeded_db, use_db, fixed_recomm
     app = run_as(auth.Role.TREASURER)
     semester = _semester(app)
     app.selectbox(key="event_plan_committee").set_value("Consulting").run()
-    _button(app, "Add to plan").click().run()
+    _first(app, "event_plan_pick_").click().run()
     assert len(_saved(semester, CONSULTING)) == 1 and _saved(semester, MEMBERSHIP).empty
 
 

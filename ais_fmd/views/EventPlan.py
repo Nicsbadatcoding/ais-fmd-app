@@ -623,9 +623,7 @@ def _top() -> None:
     fit = S.fit
     own = "your" if scoped else "the"
     assumed = budget <= 0
-    lead = f"We suggested {semester} from {'your' if scoped else escape(title) + chr(39) + 's'} committee's past semesters. " \
-        if False else (f"We suggested {semester} from {'your committee' if scoped else title}'s past semesters. "
-                       if not scoped else f"We suggested {semester} from your committee's past semesters. ")
+    lead = f"We suggested {semester} from {'your committee' if scoped else title}'s past semesters. "
     lead += "Add, move or skip each one."
     if S.planning_budget > 0:
         lead += f" {_whole(fit.planned)} of {own} {_whole(fit.target)} planned so far" + (

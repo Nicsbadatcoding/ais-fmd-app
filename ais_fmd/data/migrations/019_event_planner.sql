@@ -85,4 +85,10 @@ ALTER TABLE public.event_link_rejections ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.event_link_rejections FROM anon, authenticated;
 GRANT ALL ON public.event_link_rejections TO service_role;
 
+-- llm_runs.purpose: allow 'explain' (the Plan view's "Explain this suggestion",
+-- metered under the same monthly cap; domain/categorize/metering.PURPOSES).
+ALTER TABLE public.llm_runs DROP CONSTRAINT IF EXISTS llm_runs_purpose_check;
+ALTER TABLE public.llm_runs ADD CONSTRAINT llm_runs_purpose_check
+    CHECK (purpose IN ('categorize', 'spend_review', 'explain'));
+
 COMMIT;
