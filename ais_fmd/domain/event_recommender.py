@@ -606,6 +606,10 @@ LINE_KINDS: dict[str, tuple[tuple[str, ...], str | None, str]] = {
     "passportouting": (("ISOM Passport",), None, "ISOM Passport"),
     "roadtrip": (("Road Trip",), None, "Road Trip"),
     "roadtrips": (("Road Trip",), None, "Road Trip"),
+    # Consulting pays members' gas and lunch to reach the client presentations
+    # (midpoint and final), reimbursed by Zelle weeks later and rarely linked to
+    # the event (2026-12-01). Booked as Travel Reimbursement or Reimbursement.
+    "consultingfinalpresentations": (("Travel Reimbursement", "Reimbursement"), None, "travel reimbursement"),
 }
 
 
