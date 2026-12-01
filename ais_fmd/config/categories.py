@@ -207,6 +207,13 @@ PURPOSE_COMMITTEE: dict[str, int] = {
     "gbm catering": 6,
 }
 
+# Kinds of event whose committee is a treasurer ruling rather than where the
+# money went (event_ownership.py). Treasurer 2026-12-01: workshops are
+# Professional Development's, even though Operations' card buys their food.
+KIND_COMMITTEE: dict[str, int] = {
+    "Workshop": 10,
+}
+
 PURPOSES: tuple[str, ...] = (
     "Dues",
     "Food & Drink",

@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import pandas as pd
 
-from ..config.categories import COMMITTEE_BY_ID, PURPOSE_COMMITTEE, RETIRED_LINES, current_committee_id
+from ..config.categories import COMMITTEE_BY_ID, KIND_COMMITTEE, PURPOSE_COMMITTEE, RETIRED_LINES, current_committee_id
 from .event_ideas import event_kind
 
 NOT_EVENT_LINES = {1, 2, 3, 11, 12, 17}   # dues, treasury, transfers, sponsorship, overhead, refunds
@@ -86,6 +86,9 @@ def assign(events: pd.DataFrame, owners: dict[str, Owner]) -> pd.DataFrame:
     out = events.copy()
     for index, title in out["title"].items():
         kind, _ = event_kind(title)
+        if kind in KIND_COMMITTEE:  # a treasurer ruling outranks the spending evidence
+            out.at[index, "committee_id"] = KIND_COMMITTEE[kind]
+            continue
         owner = owners.get(kind)
         if owner is None:
             continue
