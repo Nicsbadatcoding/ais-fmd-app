@@ -7,7 +7,7 @@
 -- the transaction's purpose where none was set. Mirrors
 -- config/categories.RETIRED_LINES -- change both together:
 --
---    8 Meeting Food -> 5 Membership     13 Merch     -> 9 Marketing
+--    8 Meeting Food -> 6 Operations     13 Merch     -> 9 Marketing
 --   12 Overhead     -> 2 Treasury       14 Road Trip -> 5 Membership
 --   15 Technology   -> 6 Operations     16 Passport  -> 5 Membership
 --   18 Formal       -> 5 Membership
@@ -24,7 +24,7 @@ BEGIN;
 
 CREATE TEMP TABLE retired (old_id integer PRIMARY KEY, new_id integer, purpose text) ON COMMIT DROP;
 INSERT INTO retired VALUES
-  (8, 5, 'Meeting Food'), (12, 2, 'Misc.'), (13, 9, 'Merch'), (14, 5, 'Road Trip'),
+  (8, 6, 'Meeting Food'), (12, 2, 'Misc.'), (13, 9, 'Merch'), (14, 5, 'Road Trip'),
   (15, 6, 'Technology'), (16, 5, 'ISOM Passport'), (18, 5, 'Formal');
 
 UPDATE public.transactions t

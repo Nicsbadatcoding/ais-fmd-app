@@ -266,7 +266,7 @@ def test_fold_moves_retired_lines_adds_budgets_and_is_idempotent(world):
 
     first = seed.fold_retired_lines(backend)
     assert "error" not in first
-    assert first["transactions"] == {"8 Meeting Food -> 5": 1, "18 Formal -> 5": 1}
+    assert first["transactions"] == {"8 Meeting Food -> 6": 1, "18 Formal -> 5": 1}
     assert first["budget_rows"] == 2 and first["budgets_added"] == 500.0
     txns = backend.fetch_transactions().set_index("details")
     assert int(txns.loc["PUBLIX", "budget_category"]) == 5 and txns.loc["PUBLIX", "purpose"] == "Meeting Food"

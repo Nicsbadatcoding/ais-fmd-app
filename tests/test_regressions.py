@@ -180,7 +180,7 @@ def test_f6_committee_label_round_trips():
         assert parse_committee_label(label) == committee_id
     # A retired line (8 Meeting Food, 15 Technology) is labelled as the committee it
     # folded into, so its label round-trips to that committee, not the old line.
-    for retired, committee_id in ((8, 5), (15, 6)):
+    for retired, committee_id in ((8, 6), (15, 6)):
         assert parse_committee_label(committee_label(retired)) == committee_id
 
 

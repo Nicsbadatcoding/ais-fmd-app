@@ -60,7 +60,7 @@ COMMITTEES: tuple[Committee, ...] = (
 # every label goes through `current_committee_id`. Which committee each folds
 # into is a PROPOSAL (2026-11-09), one line each, for the treasurer to correct:
 RETIRED_LINES: dict[int, tuple[int, str]] = {
-    8: (5, "Meeting Food"),     # GBM food: Membership (treasurer: every event is Membership or Consulting)
+    8: (6, "Meeting Food"),     # GBM food: Operations runs GBMs and buys their food (2026-12-01)
     12: (2, "Misc."),           # Overhead: run by the treasurer
     13: (9, "Merch"),           # Merch: Marketing (vp_committees.py's earlier guess)
     14: (5, "Road Trip"),       # Road Trip: a social trip, Membership
