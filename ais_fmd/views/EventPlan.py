@@ -808,7 +808,7 @@ def _explain_block(rec) -> None:
     if st.button("Explain this", key=f"event_plan_explain_{_wk(rec.key)}", type="tertiary", icon=":material/help:"):
         with st.spinner("Working out why this was suggested..."):
             try:
-                text = S.explainer.explain(rec, actor=identity.email)
+                text = S.explainer.explain(rec, actor=identity.email, backend=repo.backend())
             except Exception:  # noqa: BLE001 - an explanation is a nicety, never an error page
                 text = None
         if text:

@@ -65,6 +65,7 @@ CLOSED_KEY = "charges_panel_closed"
 BULK_KEY = "charges_bulk"          # waiting for "yes, confirm them"
 UNDO_KEY = "charges_undo"          # the one reversible last change: {"tid", "event_id" (to go back to, or None to unlink), "text"}
 FULL_RERUN_KEY = "_charges_full_rerun"
+TOAST_KEY = "_charges_toast"
 ANNOUNCE_KEY = "_charges_announce"  # said once to screen readers
 FOCUS_KEY = "_charges_refocus"      # the charge to give focus back to after its dialog closed
 TABLE_KEY = "charges_table"
@@ -139,15 +140,18 @@ def _link_choices(charge: cl.ChargeItem) -> list[int]:
                   key=lambda e: (abs((lookup.at[e, "_day"] - charge.day).days), e))
 
 
-def _rerun_part() -> None:
-    """Redraw just this fragment (the map area, or the open dialog) when one is rerunning; otherwise a full rerun."""
+def _in_fragment_run() -> bool:
     try:
         from streamlit.runtime.scriptrunner import get_script_run_ctx
         ctx = get_script_run_ctx()
-        in_fragment_run = bool(ctx and getattr(ctx, "fragment_ids_this_run", None))
+        return bool(ctx and getattr(ctx, "fragment_ids_this_run", None))
     except Exception:  # noqa: BLE001
-        in_fragment_run = False
-    if not in_fragment_run:
+        return False
+
+
+def _rerun_part() -> None:
+    """Redraw just this fragment (the map area, or the open dialog) when one is rerunning; otherwise a full rerun."""
+    if not _in_fragment_run():
         # A full run: finish the fragment, then rerun once it has returned (see the bottom of the page).
         st.session_state[FULL_RERUN_KEY] = True
         return
@@ -159,7 +163,10 @@ def _rerun_part() -> None:
 
 def _done(message: str, *, from_dialog: bool = False, refocus: int | None = None) -> None:
     """Close the loop: a toast, a spoken line, focus back on the charge. A dialog needs a full rerun to close."""
-    if from_dialog: st.toast(message)
+    if from_dialog or _in_fragment_run():
+        st.toast(message)
+    else:
+        st.session_state[TOAST_KEY] = message   # shown after the fragment returns (a toast inside one, in a full run, confuses the test runner)
     st.session_state[ANNOUNCE_KEY] = message
     if refocus is not None:
         st.session_state[FOCUS_KEY] = refocus
@@ -646,5 +653,7 @@ def _charges_area() -> None:
 
 
 _charges_area()
+if st.session_state.get(TOAST_KEY):
+    st.toast(st.session_state.pop(TOAST_KEY))
 if st.session_state.pop(FULL_RERUN_KEY, None):
     st.rerun()
