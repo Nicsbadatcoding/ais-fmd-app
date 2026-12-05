@@ -3,13 +3,13 @@
 # Code Owners", so a partner's approval alone is not enough.
 #
 # When the treasurer changes, replace the username below.
-*                                       @Nicsbadatcoding
+*                                       @masonHicks17
 
 # Treasurer-owned files (CONTRIBUTING.md §4). Already covered by the line
 # above; listed so the ownership is explicit and survives if the catch-all
 # ever changes.
-/ais_fmd/config/categories.py           @Nicsbadatcoding
-/ais_fmd/config/card_roster.json        @Nicsbadatcoding
-/ais_fmd/config/spend_policy.json       @Nicsbadatcoding
-/tests/test_treasury_decisions.py       @Nicsbadatcoding
-/.github/                               @Nicsbadatcoding
+/ais_fmd/config/categories.py           @masonHicks17
+/ais_fmd/config/card_roster.json        @masonHicks17
+/ais_fmd/config/spend_policy.json       @masonHicks17
+/tests/test_treasury_decisions.py       @masonHicks17
+/.github/                               @masonHicks17
